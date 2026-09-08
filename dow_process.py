@@ -4,10 +4,71 @@ import datetime
 import time
 import re
 
-from bs4 import BeautifulSoup
-
 
 class RequestGenerator:
+
+    # ============================================================
+    # SETTINGS
+    # ============================================================
+
+    CONCURRENCY = 48
+
+    CONNECT_TIMEOUT = 1.5
+    TOTAL_TIMEOUT = 3.0
+
+    # Stop after this many matching pages
+    TARGET_RESULTS = 3
+
+    # ============================================================
+    # DATE PATTERNS
+    # ============================================================
+
+    DATE_PATTERNS = [
+        re.compile(
+            r"last\s*updated\s*[:\-]?\s*"
+            r"(\d{1,2}[-/]\d{1,2}[-/]\d{2,4})",
+            re.I
+        ),
+
+        re.compile(
+            r"last\s*updated\s*[:\-]?\s*"
+            r"(\d{1,2}\s+[A-Za-z]+\s+\d{4})",
+            re.I
+        ),
+
+        re.compile(
+            r"last\s*updated\s*[:\-]?\s*"
+            r"([A-Za-z]+\s+\d{1,2},\s*\d{4})",
+            re.I
+        ),
+
+        re.compile(
+            r"updated\s*[:\-]?\s*"
+            r"(\d{1,2}[-/]\d{1,2}[-/]\d{2,4})",
+            re.I
+        ),
+
+        re.compile(
+            r"updated\s*[:\-]?\s*"
+            r"(\d{1,2}\s+[A-Za-z]+\s+\d{4})",
+            re.I
+        ),
+    ]
+
+    DATE_FORMATS = (
+        "%d-%m-%Y",
+        "%d/%m/%Y",
+        "%d-%m-%y",
+        "%d/%m/%y",
+        "%d %B %Y",
+        "%d %b %Y",
+        "%B %d, %Y",
+        "%b %d, %Y",
+    )
+
+    # ============================================================
+    # INIT
+    # ============================================================
 
     def __init__(self, movie_name, url):
 
@@ -24,9 +85,10 @@ class RequestGenerator:
             .strip()
         )
 
-        self.url = url
+        self.url = str(url).strip()
 
         self.result = None
+
         self.result_url = None
         self.result_url1 = None
         self.result_url2 = None
@@ -36,93 +98,92 @@ class RequestGenerator:
 
         self.results = []
 
+    # ============================================================
+    # DATE
+    # ============================================================
 
-    # ==================================================
-    # EXTRACT LAST UPDATED DATE
-    # ==================================================
+    @classmethod
+    def get_last_updated(cls, html):
 
-    def get_last_updated(self, html):
+        for pattern in cls.DATE_PATTERNS:
 
-        soup = BeautifulSoup(
-            html,
-            "lxml"
-        )
+            match = pattern.search(html)
 
-        text = soup.get_text(
-            " ",
-            strip=True
-        )
+            if not match:
+                continue
 
-        # ----------------------------------------------
-        # Try common "Last Updated" formats
-        # ----------------------------------------------
+            date_text = match.group(1)
 
-        patterns = [
+            for fmt in cls.DATE_FORMATS:
 
-            r"last\s*updated\s*[:\-]?\s*"
-            r"(\d{1,2}[-/]\d{1,2}[-/]\d{2,4})",
+                try:
 
-            r"last\s*updated\s*[:\-]?\s*"
-            r"(\d{1,2}\s+[A-Za-z]+\s+\d{4})",
+                    return datetime.datetime.strptime(
+                        date_text,
+                        fmt
+                    )
 
-            r"last\s*updated\s*[:\-]?\s*"
-            r"([A-Za-z]+\s+\d{1,2},\s*\d{4})",
-
-            r"updated\s*[:\-]?\s*"
-            r"(\d{1,2}[-/]\d{1,2}[-/]\d{2,4})",
-
-            r"updated\s*[:\-]?\s*"
-            r"(\d{1,2}\s+[A-Za-z]+\s+\d{4})",
-        ]
-
-        for pattern in patterns:
-
-            match = re.search(
-                pattern,
-                text,
-                re.IGNORECASE
-            )
-
-            if match:
-
-                date_text = match.group(1)
-
-                formats = [
-                    "%d-%m-%Y",
-                    "%d/%m/%Y",
-                    "%d-%m-%y",
-                    "%d/%m/%y",
-                    "%d %B %Y",
-                    "%d %b %Y",
-                    "%B %d, %Y",
-                    "%b %d, %Y",
-                ]
-
-                for fmt in formats:
-
-                    try:
-
-                        return datetime.datetime.strptime(
-                            date_text,
-                            fmt
-                        )
-
-                    except ValueError:
-                        pass
+                except ValueError:
+                    continue
 
         return None
 
+    # ============================================================
+    # LIGHTWEIGHT TITLE EXTRACTION
+    # ============================================================
 
-    # ==================================================
+    @staticmethod
+    def get_title(html):
+
+        start = html.lower().find("<title")
+
+        if start == -1:
+            return ""
+
+        start = html.find(">", start)
+
+        if start == -1:
+            return ""
+
+        end = html.lower().find(
+            "</title>",
+            start
+        )
+
+        if end == -1:
+            return ""
+
+        title = html[start + 1:end]
+
+        # Remove HTML tags if present
+        title = re.sub(
+            r"<[^>]+>",
+            "",
+            title
+        )
+
+        # Decode common HTML entities
+        title = (
+            title
+            .replace("&amp;", "&")
+            .replace("&quot;", '"')
+            .replace("&#39;", "'")
+            .replace("&nbsp;", " ")
+        )
+
+        return title.strip().lower()
+
+    # ============================================================
     # CHECK URL
-    # ==================================================
+    # ============================================================
 
     async def check_url(
         self,
         session,
         url,
         year,
-        semaphore
+        semaphore,
+        timeout
     ):
 
         async with semaphore:
@@ -131,65 +192,43 @@ class RequestGenerator:
 
                 async with session.get(
                     url,
-                    timeout=aiohttp.ClientTimeout(
-                        total=4
-                    ),
+                    timeout=timeout,
                     allow_redirects=True
                 ) as response:
 
                     if response.status != 200:
                         return None
 
+                    # Read HTML once
                     html = await response.text(
+                        encoding="utf-8",
                         errors="ignore"
                     )
 
-                    soup = BeautifulSoup(
-                        html,
-                        "lxml"
-                    )
+                    # ------------------------------------------------
+                    # TITLE
+                    # ------------------------------------------------
 
-                    title = soup.select_one(
-                        "title"
-                    )
+                    title = self.get_title(html)
 
                     if not title:
                         return None
 
-                    title = title.get_text(
-                        " ",
-                        strip=True
-                    ).lower()
-
                     if self.search_name not in title:
                         return None
 
-                    # ----------------------------------
-                    # GET LAST UPDATED
-                    # ----------------------------------
+                    # ------------------------------------------------
+                    # DATE
+                    # ------------------------------------------------
 
-                    last_updated = (
-                        self.get_last_updated(
-                            html
-                        )
-                    )
-
-                    print()
-                    print(
-                        f"FOUND [{year}]"
-                    )
-                    print(
-                        "URL     :", url
-                    )
-                    print(
-                        "UPDATED :",
-                        last_updated
+                    updated = self.get_last_updated(
+                        html
                     )
 
                     return {
-                        "url": url,
+                        "url": str(response.url),
                         "year": year,
-                        "updated": last_updated
+                        "updated": updated
                     }
 
             except asyncio.CancelledError:
@@ -197,67 +236,76 @@ class RequestGenerator:
 
             except (
                 asyncio.TimeoutError,
-                aiohttp.ClientError
+                aiohttp.ClientError,
+                UnicodeError
             ):
                 return None
 
-            except Exception as e:
-
-                print(
-                    "ERROR:",
-                    url,
-                    e
-                )
-
+            except Exception:
                 return None
 
-        return None
+    # ============================================================
+    # GENERATE URLS
+    # ============================================================
 
+    def generate_urls(self):
 
-    # ==================================================
+        # Replace these patterns with URL patterns
+        # belonging to your own/authorized website.
+
+        tails = (
+            "-movie/",
+            "-tamil-movie/",
+            "-movie-page/",
+        )
+
+        current_year = datetime.datetime.now().year
+
+        for year in range(
+            current_year,
+            1999,
+            -1
+        ):
+
+            for tail in tails:
+
+                yield (
+                    f"{self.url}"
+                    f"{self.movie_name}-"
+                    f"{year}"
+                    f"{tail}",
+                    year
+                )
+
+    # ============================================================
     # SEARCH
-    # ==================================================
+    # ============================================================
 
     async def search(self):
 
         start_time = time.perf_counter()
 
-        tails = [
-            "-movie/",
-            "-tamil-movie/",
-            "-tamil-movie-moviesda/"
-        ]
+        self.results.clear()
 
-        current_year = datetime.datetime.now().year
+        # ------------------------------------------------------------
+        # CREATE URL LIST
+        # ------------------------------------------------------------
 
-        urls = [
-            (
-                f"{self.url}"
-                f"{self.movie_name}-"
-                f"{year}"
-                f"{tail}",
-                year
-            )
-
-            for year in range(
-                current_year,
-                1999,
-                -1
-            )
-
-            for tail in tails
-        ]
-
-        print(
-            "TOTAL URLS:",
-            len(urls)
+        urls = list(
+            self.generate_urls()
         )
 
-        semaphore = asyncio.Semaphore(20)
+        # ------------------------------------------------------------
+        # CONNECTION SETTINGS
+        # ------------------------------------------------------------
 
         connector = aiohttp.TCPConnector(
-            limit=20,
-            limit_per_host=20
+            limit=self.CONCURRENCY,
+            limit_per_host=self.CONCURRENCY,
+            force_close=False,
+            use_dns_cache=True,
+            ttl_dns_cache=600,
+            keepalive_timeout=30
         )
 
         headers = {
@@ -266,14 +314,51 @@ class RequestGenerator:
                 "(Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 "
                 "(KHTML, like Gecko) "
-                "Chrome/140.0 Safari/537.36"
-            )
+                "Chrome/142.0.0.0 "
+                "Safari/537.36"
+            ),
+
+            "Accept": (
+                "text/html,"
+                "application/xhtml+xml,"
+                "application/xml;q=0.9,"
+                "*/*;q=0.8"
+            ),
+
+            "Accept-Encoding": (
+                "gzip, deflate, br"
+            ),
+
+            "Connection": "keep-alive",
+
+            "Cache-Control": "no-cache",
         }
+
+        semaphore = asyncio.Semaphore(
+            self.CONCURRENCY
+        )
+
+        timeout = aiohttp.ClientTimeout(
+            total=self.TOTAL_TIMEOUT,
+            connect=self.CONNECT_TIMEOUT,
+            sock_connect=self.CONNECT_TIMEOUT,
+            sock_read=self.TOTAL_TIMEOUT
+        )
+
+        # ------------------------------------------------------------
+        # SESSION
+        # ------------------------------------------------------------
 
         async with aiohttp.ClientSession(
             connector=connector,
-            headers=headers
+            headers=headers,
+            timeout=timeout,
+            auto_decompress=True
         ) as session:
+
+            # --------------------------------------------------------
+            # CREATE TASKS
+            # --------------------------------------------------------
 
             tasks = [
                 asyncio.create_task(
@@ -281,81 +366,88 @@ class RequestGenerator:
                         session,
                         url,
                         year,
-                        semaphore
+                        semaphore,
+                        timeout
                     )
                 )
-
                 for url, year in urls
             ]
 
-            for task in asyncio.as_completed(tasks):
+            try:
 
-                try:
+                # ----------------------------------------------------
+                # PROCESS AS SOON AS A REQUEST FINISHES
+                # ----------------------------------------------------
 
-                    result = await task
+                for future in asyncio.as_completed(
+                    tasks
+                ):
 
-                    if result:
+                    try:
 
-                        self.results.append(
-                            result
-                        )
+                        result = await future
 
-                except asyncio.CancelledError:
+                    except asyncio.CancelledError:
+                        raise
 
-                    continue
+                    except Exception:
+                        continue
 
-                except Exception:
+                    if result is None:
+                        continue
 
-                    continue
+                    self.results.append(
+                        result
+                    )
 
-            await asyncio.gather(
-                *tasks,
-                return_exceptions=True
-            )
+                    # ------------------------------------------------
+                    # EARLY STOP
+                    # ------------------------------------------------
 
-        # ==================================================
-        # NO RESULTS
-        # ==================================================
+                    if (
+                        self.TARGET_RESULTS > 0
+                        and
+                        len(self.results)
+                        >= self.TARGET_RESULTS
+                    ):
+                        break
+
+            finally:
+
+                # ----------------------------------------------------
+                # CANCEL REMAINING REQUESTS
+                # ----------------------------------------------------
+
+                for task in tasks:
+
+                    if not task.done():
+                        task.cancel()
+
+                await asyncio.gather(
+                    *tasks,
+                    return_exceptions=True
+                )
+
+        # ============================================================
+        # NO RESULT
+        # ============================================================
 
         if not self.results:
 
+            elapsed = (
+                time.perf_counter()
+                - start_time
+            )
+
             print(
-                "\nMOVIE NOT FOUND"
+                f"{elapsed:.2f}"
             )
 
             return None
 
-        # ==================================================
-        # SHOW ALL RESULTS
-        # ==================================================
-
-        print()
-        print("=" * 60)
-        print("FOUND PAGES")
-        print("=" * 60)
-
-        for item in self.results:
-
-            print(
-                "URL     :",
-                item["url"]
-            )
-
-            print(
-                "YEAR    :",
-                item["year"]
-            )
-
-            print(
-                "UPDATED :",
-                item["updated"]
-            )
-
-            print("-" * 60)
-
-        # ==================================================
-        # SORT BY LAST UPDATED
-        # ==================================================
+        # ============================================================
+        # SORT RESULTS
+        # ============================================================
 
         valid_dates = [
             item
@@ -366,33 +458,29 @@ class RequestGenerator:
         if valid_dates:
 
             valid_dates.sort(
-                key=lambda x: x["updated"],
+                key=lambda item: item["updated"],
                 reverse=True
             )
 
-            selected = valid_dates[0]
+            sorted_results = valid_dates
 
         else:
 
-            # If no update date exists,
-            # fall back to newest movie year.
-
-            self.results.sort(
-                key=lambda x: x["year"],
+            sorted_results = sorted(
+                self.results,
+                key=lambda item: item["year"],
                 reverse=True
             )
 
-            selected = self.results[0]
+        # ============================================================
+        # BEST RESULT
+        # ============================================================
 
-        # ==================================================
-        # STORE URL VARIABLES
-        # ==================================================
+        selected = sorted_results[0]
 
-        sorted_results = valid_dates
-
-        if not sorted_results:
-
-            sorted_results = self.results
+        # ============================================================
+        # STORE RESULTS
+        # ============================================================
 
         self.result_url1 = (
             sorted_results[0]["url"]
@@ -412,44 +500,15 @@ class RequestGenerator:
             else None
         )
 
-        # ==================================================
-        # FINAL RESULT = LATEST UPDATED PAGE
-        # ==================================================
-
         self.result_url = selected["url"]
 
         self.year = selected["year"]
 
         self.result = self.result_url
 
-        # ==================================================
-        # PRINT FINAL RESULT
-        # ==================================================
-
-        print()
-        print("=" * 60)
-        print("LATEST UPDATED RESULT")
-        print("=" * 60)
-
-        print(
-            "RESULT URL:",
-            self.result_url
-        )
-
-        print(
-            "YEAR:",
-            self.year
-        )
-
-        print(
-            "UPDATED:",
-            selected["updated"]
-        )
-
-        print()
-        print("RESULT URL 1:", self.result_url1)
-        print("RESULT URL 2:", self.result_url2)
-        print("RESULT URL 3:", self.result_url3)
+        # ============================================================
+        # ONLY PRINT TIME
+        # ============================================================
 
         elapsed = (
             time.perf_counter()
@@ -457,15 +516,14 @@ class RequestGenerator:
         )
 
         print(
-            f"\nSEARCH TIME: {elapsed:.2f} seconds"
+            f"{elapsed:.2f}"
         )
 
         return self.result
 
-
-    # ==================================================
+    # ============================================================
     # START
-    # ==================================================
+    # ============================================================
 
     def start(self):
 
@@ -476,9 +534,9 @@ class RequestGenerator:
         return self.result
 
 
-# ======================================================
+# ================================================================
 # ALIASES
-# ======================================================
+# ================================================================
 
 down = RequestGenerator
 rg = RequestGenerator

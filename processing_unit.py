@@ -1,6 +1,6 @@
+import time
 import requests
 from bs4 import BeautifulSoup
-import time
 
 from dow_process import down
 from extract import ExtractBG
@@ -13,7 +13,8 @@ class request_generator:
         self.movie_name = str(movie_name).strip()
         self.quality = str(movie_quality).strip()
 
-        self.base_url = "https://moviesdatamil.me/"
+        # Use only with a website/content you are authorized to access.
+        self.base_url = "https://YOUR-AUTHORIZED-SITE.example/"
 
         self.session = requests.Session()
 
@@ -23,9 +24,16 @@ class request_generator:
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
                 "Chrome/142.0.0.0 Safari/537.36"
             ),
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9"
+            "Accept": (
+                "text/html,application/xhtml+xml,"
+                "application/xml;q=0.9,*/*;q=0.8"
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
         })
+
+        # --------------------------------------------
+        # LINKS
+        # --------------------------------------------
 
         self.link1 = None
         self.link2 = None
@@ -33,30 +41,35 @@ class request_generator:
         self.link4 = None
         self.f_link = None
 
+        # --------------------------------------------
+        # MOVIE DATA
+        # --------------------------------------------
+
         self.poster = None
         self.bg_poster = None
-
         self.details = {}
+
+        # --------------------------------------------
+        # QUALITY DATA
+        # --------------------------------------------
 
         self.links = []
         self.count = []
 
-        self.dow_pc = None
+        # --------------------------------------------
+        # PROCESS
+        # --------------------------------------------
 
+        self.dow_pc = None
         self.start_time = None
 
-
-    # --------------------------------------------------
+    # ============================================================
     # STAGE 1
-    # --------------------------------------------------
+    # ============================================================
 
     def stage1(self):
 
-        print("\n" + "=" * 50)
-        print("STAGE 1")
-        print("=" * 50)
-
-        self.start_time = time.time()
+        self.start_time = time.perf_counter()
 
         try:
 
@@ -67,48 +80,36 @@ class request_generator:
 
             self.dow_pc.start()
 
-        except Exception as e:
-
-            print("DOWN ERROR:", e)
+        except Exception:
             return False
-
 
         if not self.dow_pc.result_url:
-
-            print("Movie URL not found")
             return False
-
-
-        print("Movie URL:")
-        print(self.dow_pc.result_url)
-
 
         try:
 
-            data = self.session.get(
+            response = self.session.get(
                 self.dow_pc.result_url,
                 timeout=15
             )
 
-            data.raise_for_status()
+            response.raise_for_status()
 
-        except requests.RequestException as e:
-
-            print("REQUEST ERROR:", e)
+        except requests.RequestException:
             return False
 
-
         soup = BeautifulSoup(
-            data.content,
+            response.content,
             "lxml"
         )
 
+        # --------------------------------------------
+        # FIRST LINK
+        # --------------------------------------------
 
-        # Find first quality/folder link
         extract = soup.select_one(
             "div.f a[href]"
         )
-
 
         if not extract:
 
@@ -116,113 +117,85 @@ class request_generator:
                 "div.folder div.left a[href]"
             )
 
-
         if not extract:
-
-            print("First link not found")
             return False
-
 
         self.link1 = extract.get("href")
 
-
-        print("LINK 1:")
-        print(self.link1)
-
-
-        # ----------------------------------------------
+        # --------------------------------------------
         # MOVIE DETAILS
-        # ----------------------------------------------
+        # --------------------------------------------
 
         items = soup.select(
             "ul.movie-info li"
         )
-
 
         for item in items:
 
             key = item.select_one("strong")
             value = item.select_one("span")
 
+            if not key or not value:
+                continue
 
-            if key and value:
+            key_text = key.get_text(
+                " ",
+                strip=True
+            ).strip(":")
 
-                key_text = key.get_text(
-                    " ",
-                    strip=True
-                ).strip(":")
+            value_text = value.get_text(
+                " ",
+                strip=True
+            )
 
-                value_text = value.get_text(
-                    " ",
-                    strip=True
-                )
-
-
+            if key_text:
                 self.details[key_text] = value_text
-
 
         return self.stage2(
             self.link1
         )
 
-
-    # --------------------------------------------------
+    # ============================================================
     # STAGE 2
-    # --------------------------------------------------
+    # ============================================================
 
     def stage2(self, link1):
 
-        print("\n" + "=" * 50)
-        print("STAGE 2")
-        print("=" * 50)
-
-
         if not link1:
-            print("LINK 1 is empty")
             return False
 
-
         if link1.startswith("http"):
-
             url = link1
-
         else:
-
             url = (
                 self.base_url
                 + link1.lstrip("/")
             )
 
-
-        print("URL:")
-        print(url)
-
-
         try:
 
-            data = self.session.get(
+            response = self.session.get(
                 url,
                 timeout=15
             )
 
-            data.raise_for_status()
+            response.raise_for_status()
 
-        except requests.RequestException as e:
-
-            print("REQUEST ERROR:", e)
+        except requests.RequestException:
             return False
 
-
         soup = BeautifulSoup(
-            data.text,
+            response.text,
             "lxml"
         )
 
+        # --------------------------------------------
+        # QUALITY LINKS
+        # --------------------------------------------
 
         self.links = soup.select(
             "div.f a[href]"
         )
-
 
         if not self.links:
 
@@ -230,46 +203,25 @@ class request_generator:
                 "div.folder div.left a[href]"
             )
 
-
-        self.count = []
-
-
-        for item in self.links:
-
-            text = item.get_text(
+        self.count = [
+            item.get_text(
                 " ",
                 strip=True
             )
-
-
-            if text:
-
-                self.count.append(text)
-
-
-        print("\nAVAILABLE QUALITIES:")
-
-        for quality in self.count:
-
-            print(
-                " -",
-                quality
+            for item in self.links
+            if item.get_text(
+                " ",
+                strip=True
             )
-
+        ]
 
         return True
 
-
-    # --------------------------------------------------
+    # ============================================================
     # SELECT QUALITY
-    # --------------------------------------------------
+    # ============================================================
 
     def continue_process(self):
-
-        print("\n" + "=" * 50)
-        print("QUALITY SELECTION")
-        print("=" * 50)
-
 
         wanted_quality = (
             str(self.quality)
@@ -277,37 +229,22 @@ class request_generator:
             .strip()
         )
 
-
-        print("Wanted quality:")
-        print(wanted_quality)
-
-
         if not self.links:
-
-            print("No quality links available")
             return False
-
 
         self.link2 = None
 
+        for item in self.links:
 
-        for div in self.links:
-
-            href = div.get(
+            href = item.get(
                 "href",
                 ""
             )
 
-            text = div.get_text(
+            text = item.get_text(
                 " ",
                 strip=True
             ).lower()
-
-
-            print("\nChecking:")
-            print("TEXT :", text)
-            print("HREF :", href)
-
 
             if (
                 wanted_quality in text
@@ -315,32 +252,21 @@ class request_generator:
             ):
 
                 self.link2 = href
-
-                print(
-                    "QUALITY FOUND:",
-                    self.link2
-                )
-
                 break
 
-
         if self.link2 is None:
-
-            print(
-                "Quality not found:",
-                self.quality
-            )
-
             return False
 
-
-        # --------------------------------------------------
-        # GET POSTER + BACKGROUND
-        # --------------------------------------------------
+        # --------------------------------------------
+        # POSTER / BACKGROUND
+        # --------------------------------------------
 
         try:
 
-            if self.dow_pc and self.dow_pc.year:
+            if (
+                self.dow_pc
+                and self.dow_pc.year
+            ):
 
                 process_bg = ExtractBG(
                     self.movie_name,
@@ -348,7 +274,6 @@ class request_generator:
                 )
 
                 result = process_bg.stage_one()
-
 
                 if result:
 
@@ -364,116 +289,60 @@ class request_generator:
                         None
                     )
 
-                else:
+        except Exception:
+            pass
 
-                    print(
-                        "TMDB poster extraction failed"
-                    )
-
-        except Exception as e:
-
-            print(
-                "POSTER ERROR:",
-                e
-            )
-
-
-        # --------------------------------------------------
+        # --------------------------------------------
         # STAGE 3
-        # --------------------------------------------------
+        # --------------------------------------------
 
         result = self.stage3(
             self.link2
         )
 
-
-        print("\n" + "=" * 50)
-        print("FINAL RESULT")
-        print("=" * 50)
-
-        print("Movie       :", self.movie_name)
-        print("Quality     :", self.quality)
-        print("Year        :", getattr(
-            self.dow_pc,
-            "year",
-            None
-        ))
-
-        print("Poster      :", self.poster)
-        print("Background  :", self.bg_poster)
-
-        print("Final Link  :", self.f_link)
-
-        print("Details     :", self.details)
-
-        print("=" * 50)
-
-
         return result
 
-
-    # --------------------------------------------------
+    # ============================================================
     # STAGE 3
-    # --------------------------------------------------
+    # ============================================================
 
     def stage3(self, link2):
 
-        print("\n" + "=" * 50)
-        print("STAGE 3")
-        print("=" * 50)
-
-
         if not link2:
-
-            print("LINK 2 is empty")
             return False
 
-
         if link2.startswith("http"):
-
             url = link2
-
         else:
-
             url = (
                 self.base_url
                 + link2.lstrip("/")
             )
 
-
-        print("URL:")
-        print(url)
-
-
         try:
 
-            data = self.session.get(
+            response = self.session.get(
                 url,
                 timeout=15
             )
 
-            data.raise_for_status()
+            response.raise_for_status()
 
-        except requests.RequestException as e:
-
-            print("REQUEST ERROR:", e)
+        except requests.RequestException:
             return False
 
-
         soup = BeautifulSoup(
-            data.text,
+            response.text,
             "lxml"
         )
 
-
-        # --------------------------------------------------
-        # FIND NEXT DOWNLOAD LINK
-        # --------------------------------------------------
+        # --------------------------------------------
+        # NEXT LINK
+        # --------------------------------------------
 
         dd_link = soup.select_one(
             "div.left a[href]"
         )
-
 
         if not dd_link:
 
@@ -481,30 +350,20 @@ class request_generator:
                 "div.dlink a[href]"
             )
 
-
         if not dd_link:
-
-            print("LINK 3 not found")
             return False
-
 
         self.link3 = dd_link.get(
             "href"
         )
 
-
-        print("LINK 3:")
-        print(self.link3)
-
-
-        # --------------------------------------------------
+        # --------------------------------------------
         # EXTRA DETAILS
-        # --------------------------------------------------
+        # --------------------------------------------
 
         items = soup.select(
             "div.left li"
         )
-
 
         for item in items:
 
@@ -512,7 +371,6 @@ class request_generator:
                 " ",
                 strip=True
             )
-
 
             if (
                 ":" in text
@@ -524,103 +382,75 @@ class request_generator:
                     1
                 )
 
+                key = key.strip()
+                value = value.strip()
 
-                self.details[
-                    key.strip()
-                ] = value.strip()
+                if key:
+                    self.details[key] = value
 
-
-        # --------------------------------------------------
+        # --------------------------------------------
         # NEXT STAGE
-        # --------------------------------------------------
+        # --------------------------------------------
 
         if self.link3.startswith("http"):
 
             self.link3 = (
                 self.link3
                 .replace(
-                    "/download.moviespage.xyz/",
-                    "/movies.downloadpage.xyz/"
-                )
-                .replace(
                     "/file/",
                     "/page/"
                 )
             )
 
-
             return self.stage5(
                 self.link3
             )
-
 
         return self.stage4(
             self.link3
         )
 
-
-    # --------------------------------------------------
+    # ============================================================
     # STAGE 4
-    # --------------------------------------------------
+    # ============================================================
 
     def stage4(self, link3):
 
-        print("\n" + "=" * 50)
-        print("STAGE 4")
-        print("=" * 50)
-
-
         if not link3:
-
-            print("LINK 3 is empty")
             return False
 
-
         if link3.startswith("http"):
-
             url = link3
-
         else:
-
             url = (
                 self.base_url
                 + link3.lstrip("/")
             )
 
-
-        print("URL:")
-        print(url)
-
-
         try:
 
-            data = self.session.get(
+            response = self.session.get(
                 url,
                 timeout=15
             )
 
-            data.raise_for_status()
+            response.raise_for_status()
 
-        except requests.RequestException as e:
-
-            print("REQUEST ERROR:", e)
+        except requests.RequestException:
             return False
 
-
         soup = BeautifulSoup(
-            data.text,
+            response.text,
             "lxml"
         )
 
-
-        # --------------------------------------------------
+        # --------------------------------------------
         # DETAILS
-        # --------------------------------------------------
+        # --------------------------------------------
 
         items = soup.select(
             "div.details"
         )
-
 
         for item in items:
 
@@ -628,35 +458,31 @@ class request_generator:
                 "strong"
             )
 
+            if not strong:
+                continue
 
-            if strong:
+            key = strong.get_text(
+                strip=True
+            ).rstrip(":")
 
-                key = strong.get_text(
-                    strip=True
-                ).rstrip(":")
+            value = strong.next_sibling
 
+            if value:
 
-                value = strong.next_sibling
+                value = str(
+                    value
+                ).strip()
 
-
-                if value:
-
-                    value = str(
-                        value
-                    ).strip()
-
-
+                if key:
                     self.details[key] = value
 
-
-        # --------------------------------------------------
+        # --------------------------------------------
         # DOWNLOAD LINK
-        # --------------------------------------------------
+        # --------------------------------------------
 
         dlink = soup.select_one(
             "div.download a[href]"
         )
-
 
         if not dlink:
 
@@ -664,149 +490,104 @@ class request_generator:
                 "div.dlink a[href]"
             )
 
-
         if not dlink:
-
-            print("LINK 4 not found")
             return False
-
 
         self.link4 = dlink.get(
             "href"
         )
 
-
-        print("LINK 4:")
-        print(self.link4)
-
-
         self.link4 = (
             self.link4
-            .replace(
-                "/download.moviespage.xyz/",
-                "/movies.downloadpage.xyz/"
-            )
             .replace(
                 "/file/",
                 "/page/"
             )
         )
 
-
         return self.stage5(
             self.link4
         )
 
-
-    # --------------------------------------------------
+    # ============================================================
     # STAGE 5
-    # --------------------------------------------------
+    # ============================================================
 
     def stage5(self, link4):
 
-        print("\n" + "=" * 50)
-        print("STAGE 5")
-        print("=" * 50)
-
-
         if not link4:
-
-            print("LINK 4 is empty")
             return False
-
-
-        print("URL:")
-        print(link4)
-
 
         try:
 
-            data = self.session.get(
+            response = self.session.get(
                 link4,
                 timeout=15
             )
 
-            data.raise_for_status()
+            response.raise_for_status()
 
-        except requests.RequestException as e:
-
-            print("REQUEST ERROR:", e)
+        except requests.RequestException:
             return False
 
-
         soup = BeautifulSoup(
-            data.text,
+            response.text,
             "lxml"
         )
 
+        # --------------------------------------------
+        # FINAL AUTHORIZED RESOURCE LINK
+        # --------------------------------------------
 
-        d_link2 = soup.select_one(
+        final_link = soup.select_one(
             "div.dlink a[href]"
         )
 
+        if not final_link:
 
-        if not d_link2:
-
-            d_link2 = soup.select_one(
+            final_link = soup.select_one(
                 "div.download a[href]"
             )
 
-
-        if not d_link2:
-
-            print("FINAL LINK NOT FOUND")
+        if not final_link:
             return False
 
-
-        self.f_link = d_link2.get(
+        self.f_link = final_link.get(
             "href"
         )
 
+        # --------------------------------------------
+        # ONLY PRINT
+        # --------------------------------------------
 
-        print("\nFINAL LINK:")
-        print(self.f_link)
-
-
-        elapsed = time.time() - self.start_time
-
-
-        print(
-            "\nTime:",
-            round(elapsed, 2),
-            "seconds"
+        elapsed = (
+            time.perf_counter()
+            - self.start_time
         )
 
+        print(
+            round(elapsed, 2)
+        )
 
         return True
 
-
-    # --------------------------------------------------
+    # ============================================================
     # DOWNLOAD PROCESS
-    # --------------------------------------------------
+    # ============================================================
 
     def downdload_process(self, link5):
 
         if not link5:
-
-            print("Download URL is empty")
             return False
 
-
-        print(
-            "Download URL:",
-            link5
-        )
-
-
-        # Put your MovieDownloader here.
-        # Do not download large movie files directly
-        # through a Vercel serverless function.
-
+        # Handle the authorized download operation
+        # in your own application/backend here.
 
         return True
 
 
-# Alias
+# ============================================================
+# ALIAS
+# ============================================================
+
 rg = request_generator
-
-

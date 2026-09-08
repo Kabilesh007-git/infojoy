@@ -1,4 +1,8 @@
+<!DOCTYPE html>
+<html lang="en">
+
 <head>
+
     <meta charset="UTF-8">
 
     <meta name="viewport"
@@ -10,437 +14,816 @@
 
     <link
         rel="stylesheet"
-        href="{{ url_for('static', filename='css/style.css') }}?v=30">
+        href="{{ url_for('static', filename='css/style.css') }}?v=31">
 
     <title>INFOJOY - Infinity of Joy</title>
 
     <meta name="description"
           content="INFOJOY - Infinity of Joy">
 
-    <meta name="google-site-verification" content="WZeTOZWqmouKPiYdi1NQ4Cecsi7u0d5-wIS8PEPI0-s" />
+    <meta name="google-site-verification"
+          content="WZeTOZWqmouKPiYdi1NQ4Cecsi7u0d5-wIS8PEPI0-s">
 
     <meta name="keywords"
-        content="INFOJOY, Infinity of Joy">
+          content="INFOJOY, Infinity of Joy">
 
     <meta name="robots"
-        content="index, follow">
+          content="index, follow">
 
     <link rel="canonical"
-        href="https://infojoy.vercel.app/">
+          href="https://infojoy.vercel.app/">
 
-    
 </head>
-
-
 
 
 <body>
 
-    <!-- ================= HEADER ================= -->
 
-    <header class="navbar">
+<!-- ================= HEADER ================= -->
 
-        <div class="logo">
+<header class="navbar">
+
+    <div class="logo">
+        <img
+                            src="{{ url_for('static', filename='images/favicon.svg') }}"
+                            alt="Search"
+                        >INFO<span>JOY</span>
+    </div>
+
+
+    <!-- HAMBURGER BUTTON -->
+
+    <button
+        class="menu-button"
+        id="menuButton"
+        type="button"
+        aria-label="Open menu">
+
+        <span></span>
+        <span></span>
+        <span></span>
+
+    </button>
+
+</header>
+
+
+
+<!-- ================= MENU OVERLAY ================= -->
+
+<div
+    class="menu-overlay"
+    id="menuOverlay">
+</div>
+
+
+
+<!-- ================= SIDE MENU ================= -->
+
+<aside
+    class="side-menu"
+    id="sideMenu">
+
+
+    <div class="menu-header">
+
+        <div class="menu-title">
             INFO<span>JOY</span>
         </div>
 
-        <nav>
-            <a href="/">Home</a>
-            <a href="#features">Features</a>
-            <a href="#about">About</a>
-        </nav>
 
-    </header>
+        <button
+            class="close-menu"
+            id="closeMenu"
+            type="button"
+            aria-label="Close menu">
+
+            ×
+
+        </button>
+
+    </div>
+
+
+
+    <nav class="menu-links">
+
+
+        <a href="/">
+
+            <span class="menu-icon">
+                <img
+                            src="{{ url_for('static', filename='images/home-2.svg') }}"
+                            alt="Search"
+                        >
+            </span>
+
+            <span>
+                Home
+            </span>
+
+        </a>
+
+
+        <a href="#features">
+
+            <span class="menu-icon">
+                <img
+                            src="{{ url_for('static', filename='images/star.svg') }}"
+                            alt="Search"
+                        >
+            </span>
+
+            <span>
+                Features
+            </span>
+
+        </a>
+
+
+        <a href="#about">
+
+            <span class="menu-icon">
+                <img
+                            src="{{ url_for('static', filename='images/alert-1.svg') }}"
+                            alt="Search"
+                        >
+            </span>
+
+            <span>
+                About
+            </span>
+
+        </a>
+
+
+        <a href="/downloads">
+
+            <span class="menu-icon">
+                <img
+                            src="{{ url_for('static', filename='images/download.svg') }}"
+                            alt="Search"
+                        >
+            </span>
+
+            <span>
+                Downloading
+            </span>
+
+        </a>
+
+    </nav>
+
+
+
+    <div class="menu-bottom">
+
+        <p>
+            INFOJOY
+        </p>
+
+        <span>
+            Infinity of Joy
+        </span>
+
+    </div>
+
+</aside>
+
+
+
+<!-- ================= MAIN ================= -->
+
+<main>
 
 
     <!-- ================= HERO ================= -->
 
-    <main>
+    <section class="hero">
 
-        <section class="hero">
-
-            <div class="hero-content">
-
-                <div class="badge">
-                    🎬 MOVIE SEARCH
-                </div>
-
-                <h1>
-                    Discover Your
-                    <span>Next Movie</span>
-                </h1>
-
-                <p class="hero-text">
-                    Search for your favourite movies and explore
-                    available information, qualities and details
-                    in one simple place.
-                </p>
+        <div class="hero-content">
 
 
-                <!-- SEARCH -->
+            <div class="badge">
+                <img
+                            src="{{ url_for('static', filename='images/favicon.svg') }}"
+                            alt="Search"
+                        > MOVIE SEARCH
+            </div>
 
-                <form id="movieForm"
-                      action="/downdload"
-                      method="POST">
 
-                    <div class="search_box">
+            <h1>
 
-                        <input
-                            class="input_box"
-                            type="text"
-                            name="movie"
-                            id="movie"
-                            placeholder="ENTER THE NAME OF THE MOVIE"
-                            autocomplete="off"
+                Discover Your
+                <span>Next Movie</span>
+
+            </h1>
+
+
+            <p class="hero-text">
+
+                Search for your favourite movies and explore
+                available information, qualities and details
+                in one simple place.
+
+            </p>
+
+
+
+            <!-- ================= SEARCH ================= -->
+
+            <form
+                id="movieForm"
+                action="/downdload"
+                method="POST">
+
+
+                <div class="search_box">
+
+
+                    <input
+                        class="input_box"
+                        type="text"
+                        name="movie"
+                        id="movie"
+                        placeholder="ENTER THE NAME OF THE MOVIE"
+                        autocomplete="off"
+                    >
+
+
+                    <button
+                        class="submition"
+                        type="submit"
+                        id="searchButton">
+
+
+                        <img
+                            src="{{ url_for('static', filename='images/search.svg') }}"
+                            alt="Search"
                         >
 
-                        <button
-                            class="submition"
-                            type="submit"
-                            id="searchButton"
-                        >
 
-                            <img
-                                src="{{ url_for('static', filename='images/search.svg') }}"
-                                alt="Search"
-                            >
+                    </button>
 
-                        </button>
-
-                    </div>
-
-                </form>
-
-
-                <p class="search-hint">
-                    Type the movie name with proper spacing
-                </p>
-
-
-                <!-- ERROR / MESSAGE -->
-
-                <div id="message">
-                    {% if message %}
-                        {{ message }}
-                    {% endif %}
-                </div>
-
-            </div>
-
-        </section>
-
-
-        <!-- ================= FEATURES ================= -->
-
-        <section id="features" class="features">
-
-            <div class="section-title">
-
-                <p class="small-title">
-                    WHY INFOJOY
-                </p>
-
-                <h2>
-                    Everything You Need
-                </h2>
-
-                <p>
-                    A simple and clean movie search experience.
-                </p>
-
-            </div>
-
-
-            <div class="feature-grid">
-
-                <div class="feature-card">
-
-                    <div class="feature-icon">
-                        🔎
-                    </div>
-
-                    <h3>
-                        Easy Search
-                    </h3>
-
-                    <p>
-                        Quickly search for movies using
-                        the movie name.
-                    </p>
 
                 </div>
 
 
-                <div class="feature-card">
-
-                    <div class="feature-icon">
-                        🎞️
-                    </div>
-
-                    <h3>
-                        Quality Selection
-                    </h3>
-
-                    <p>
-                        Choose from the available movie
-                        qualities.
-                    </p>
-
-                </div>
+            </form>
 
 
-                <div class="feature-card">
 
-                    <div class="feature-icon">
-                        ℹ️
-                    </div>
+            <p class="search-hint">
 
-                    <h3>
-                        Movie Details
-                    </h3>
+                Type the movie name with proper spacing
 
-                    <p>
-                        View useful information about the
-                        movie in one place.
-                    </p>
+            </p>
 
-                </div>
+
+
+            <!-- ================= MESSAGE ================= -->
+
+            <div id="message">
+
+                {% if message %}
+
+                    {{ message }}
+
+                {% endif %}
 
             </div>
 
-        </section>
-
-
-        <!-- ================= ABOUT ================= -->
-
-        <section id="about" class="about">
-
-            <div class="about-content">
-
-                <p class="small-title">
-                    ABOUT INFOJOY
-                </p>
-
-                <h2>
-                    Simple. Fast. Useful.
-                </h2>
-
-                <p>
-                    INFOJOY is designed to make finding movie
-                    information simple and convenient.
-                    Enter a movie name above to get started.
-                </p>
-
-            </div>
-
-        </section>
-
-    </main>
-
-
-    <!-- ================= FOOTER ================= -->
-
-    <footer>
-
-        <div class="footer-logo">
-            INFOJOY
-        </div>
-
-        <p>
-            Movie information search made simple.
-        </p>
-
-        <p class="copyright">
-            © <span id="year"></span> INFOJOY
-        </p>
-
-
-    </footer>
-
-    <section id="about" class="about">
-
-    <div class="about-content">
-
-        <p class="small-title">
-            THE MEANING OF INFOJOY
-        </p>
-
-        <h2>
-            INFOJOY — Infinity of Joy
-        </h2>
-
-        <p>
-            INFOJOY stands for <strong>“Infinity of Joy.”</strong>
-            The idea is to create a simple place where discovering
-            movies and information feels enjoyable and effortless.
-        </p>
-
-        <div class="meaning-box">
-
-            <div>
-                <strong>INFO</strong>
-                <span>Information</span>
-            </div>
-
-            <div class="plus">
-                +
-            </div>
-
-            <div>
-                <strong>JOY</strong>
-                <span>Happiness & Enjoyment</span>
-            </div>
-
-            <div class="equals">
-                =
-            </div>
-
-            <div>
-                <strong>INFOJOY</strong>
-                <span>Infinity of Joy</span>
-            </div>
 
         </div>
 
+    </section>
+
+
+
+    <!-- ================= FEATURES ================= -->
+
+    <section
+        id="features"
+        class="features">
+
+
+        <div class="section-title">
+
+
+            <p class="small-title">
+                WHY INFOJOY
+            </p>
+
+
+            <h2>
+                Everything You Need
+            </h2>
+
+
+            <p>
+                A simple and clean movie search experience.
+            </p>
+
+
+        </div>
+
+
+
+        <div class="feature-grid">
+
+
+            <div class="feature-card">
+
+                <div class="feature-icon">
+                    <img
+                            src="{{ url_for('static', filename='images/search.svg') }}"
+                            alt="Search"
+                        >
+                </div>
+
+                <h3>
+                    Easy Search
+                </h3>
+
+                <p>
+                    Quickly search for movies using
+                    the movie name.
+                </p>
+
+            </div>
+
+
+
+            <div class="feature-card">
+
+                <div class="feature-icon">
+                    <img
+                            src="{{ url_for('static', filename='images/movie-alt.svg') }}"
+                            alt="Search"
+                        >
+                </div>
+
+                <h3>
+                    Quality Selection
+                </h3>
+
+                <p>
+                    Choose from the available movie
+                    qualities.
+                </p>
+
+            </div>
+
+
+
+            <div class="feature-card">
+
+                <div class="feature-icon">
+                    <img
+                            src="{{ url_for('static', filename='images/alert-1.svg') }}"
+                            alt="Search"
+                        >
+                </div>
+
+                <h3>
+                    Movie Details
+                </h3>
+
+                <p>
+                    View useful information about the
+                    movie in one place.
+                </p>
+
+            </div>
+
+
+        </div>
+
+    </section>
+
+
+
+    <!-- ================= ABOUT ================= -->
+
+    <section
+        id="about"
+        class="about">
+
+
+        <div class="about-content">
+
+
+            <p class="small-title">
+                ABOUT INFOJOY
+            </p>
+
+
+            <h2>
+                Simple. Fast. Useful.
+            </h2>
+
+
+            <p>
+
+                INFOJOY is designed to make finding movie
+                information simple and convenient.
+                Enter a movie name above to get started.
+
+            </p>
+
+
+        </div>
+
+    </section>
+
+
+
+    <!-- ================= INFOJOY MEANING ================= -->
+
+    <section class="about">
+
+
+        <div class="about-content">
+
+
+            <p class="small-title">
+                THE MEANING OF INFOJOY
+            </p>
+
+
+            <h2>
+                INFOJOY — Infinity of Joy
+            </h2>
+
+
+            <p>
+
+                INFOJOY stands for
+                <strong>"Infinity of Joy."</strong>
+
+                The idea is to create a simple place where
+                discovering movies and information feels
+                enjoyable and effortless.
+
+            </p>
+
+
+
+            <div class="meaning-box">
+
+
+                <div>
+
+                    <strong>
+                        INFO
+                    </strong>
+
+                    <span>
+                        Information
+                    </span>
+
+                </div>
+
+
+                <div class="plus">
+                    +
+                </div>
+
+
+                <div>
+
+                    <strong>
+                        JOY
+                    </strong>
+
+                    <span>
+                        Happiness & Enjoyment
+                    </span>
+
+                </div>
+
+
+                <div class="equals">
+                    =
+                </div>
+
+
+                <div>
+
+                    <strong>
+                        INFOJOY
+                    </strong>
+
+                    <span>
+                        Infinity of Joy
+                    </span>
+
+                </div>
+
+
+            </div>
+
+
+        </div>
+
+    </section>
+
+
+</main>
+
+
+
+<!-- ================= FOOTER ================= -->
+
+<footer>
+
+
+    <div class="footer-logo">
+        INFOJOY
     </div>
 
-</section>
+
+    <p>
+        Movie information search made simple.
+    </p>
 
 
-    <!-- ================= JAVASCRIPT ================= -->
+    <p class="copyright">
 
-    <script>
+        ©
+        <span id="year"></span>
+        INFOJOY
 
-        const movieForm =
-            document.getElementById("movieForm");
-
-        const movieInput =
-            document.getElementById("movie");
-
-        const message =
-            document.getElementById("message");
-
-        const searchButton =
-            document.getElementById("searchButton");
+    </p>
 
 
-        /*
-         * Automatically set current year
-         */
-
-        document.getElementById("year").textContent =
-            new Date().getFullYear();
+</footer>
 
 
-        /*
-         * Movie search validation
-         */
 
-        movieForm.addEventListener(
-            "submit",
-            function(event) {
+<!-- =========================================================
+     JAVASCRIPT
+     ========================================================= -->
 
-                const movie =
-                    movieInput.value.trim();
+<script>
 
 
-                /*
-                 * Empty movie name
-                 */
+/* =========================================================
+   MENU ELEMENTS
+   ========================================================= */
 
-                if (movie.length === 0) {
+const menuButton =
+    document.getElementById("menuButton");
 
-                    event.preventDefault();
+const closeMenu =
+    document.getElementById("closeMenu");
 
-                    message.innerHTML = `
-                        <div class="error-message">
+const sideMenu =
+    document.getElementById("sideMenu");
 
-                            <img
-                                src="{{ url_for('static', filename='images/alert.svg') }}"
-                                alt="Alert"
-                            >
-
-                            <span>
-                                ENTER THE MOVIE NAME
-                            </span>
-
-                        </div>
-                    `;
-
-                    movieInput.focus();
-
-                    return;
-                }
+const menuOverlay =
+    document.getElementById("menuOverlay");
 
 
-                /*
-                 * Remove previous message
-                 */
+/* =========================================================
+   OPEN MENU
+   ========================================================= */
 
-                message.innerHTML = "";
+function openMenu() {
+
+    sideMenu.classList.add("active");
+
+    menuOverlay.classList.add("active");
+
+    document.body.style.overflow = "hidden";
+
+}
 
 
-                /*
-                 * Prevent double click
-                 */
+/* =========================================================
+   CLOSE MENU
+   ========================================================= */
 
-                searchButton.disabled = true;
+function closeSideMenu() {
+
+    sideMenu.classList.remove("active");
+
+    menuOverlay.classList.remove("active");
+
+    document.body.style.overflow = "";
+
+}
 
 
-                /*
-                 * Show loading message
-                 */
+/* =========================================================
+   HAMBURGER CLICK
+   ========================================================= */
 
-                message.innerHTML = `
-                    <div class="loading-message">
-                        <span class="loader"></span>
-                        SEARCHING FOR MOVIE...
-                    </div>
-                `;
+menuButton.addEventListener(
+    "click",
+    openMenu
+);
 
-            }
+
+/* =========================================================
+   CLOSE BUTTON
+   ========================================================= */
+
+closeMenu.addEventListener(
+    "click",
+    closeSideMenu
+);
+
+
+/* =========================================================
+   OVERLAY CLICK
+   ========================================================= */
+
+menuOverlay.addEventListener(
+    "click",
+    closeSideMenu
+);
+
+
+/* =========================================================
+   MENU LINK CLICK
+   ========================================================= */
+
+document
+    .querySelectorAll(".menu-links a")
+    .forEach(function(link) {
+
+        link.addEventListener(
+            "click",
+            closeSideMenu
         );
 
-
-        /*
-         * Remove error when user starts typing
-         */
-
-        movieInput.addEventListener(
-            "input",
-            function() {
-
-                if (movieInput.value.trim().length > 0) {
-
-                    message.innerHTML = "";
-
-                }
-
-            }
-        );
+    });
 
 
-        /*
-         * Enter key automatically submits
-         */
+/* =========================================================
+   ESC KEY
+   ========================================================= */
 
-        movieInput.addEventListener(
-            "keydown",
-            function(event) {
+document.addEventListener(
+    "keydown",
+    function(event) {
 
-                if (
-                    event.key === "Enter" &&
-                    movieInput.value.trim().length > 0
-                ) {
+        if (event.key === "Escape") {
 
-                    movieForm.requestSubmit();
+            closeSideMenu();
 
-                }
+        }
 
-            }
-        );
+    }
+);
 
-    </script>
+
+/* =========================================================
+   CURRENT YEAR
+   ========================================================= */
+
+document.getElementById("year").textContent =
+    new Date().getFullYear();
+
+
+/* =========================================================
+   MOVIE FORM
+   ========================================================= */
+
+const movieForm =
+    document.getElementById("movieForm");
+
+const movieInput =
+    document.getElementById("movie");
+
+const message =
+    document.getElementById("message");
+
+const searchButton =
+    document.getElementById("searchButton");
+
+
+/* =========================================================
+   MOVIE SEARCH
+   ========================================================= */
+
+movieForm.addEventListener(
+    "submit",
+    function(event) {
+
+
+        const movie =
+            movieInput.value.trim();
+
+
+        /* EMPTY MOVIE NAME */
+
+        if (movie.length === 0) {
+
+            event.preventDefault();
+
+
+            message.innerHTML = `
+
+                <div class="error-message">
+
+                    <img
+                        src="{{ url_for('static', filename='images/alert.svg') }}"
+                        alt="Alert"
+                    >
+
+                    <span>
+                        ENTER THE MOVIE NAME
+                    </span>
+
+                </div>
+
+            `;
+
+
+            movieInput.focus();
+
+            return;
+
+        }
+
+
+        /* CLEAR MESSAGE */
+
+        message.innerHTML = "";
+
+
+        /* PREVENT DOUBLE CLICK */
+
+        searchButton.disabled = true;
+
+
+        /* LOADING */
+
+        message.innerHTML = `
+
+            <div class="loading-message">
+
+                <span class="loader"></span>
+
+                SEARCHING FOR MOVIE...
+
+            </div>
+
+        `;
+
+    }
+);
+
+
+/* =========================================================
+   REMOVE MESSAGE WHEN TYPING
+   ========================================================= */
+
+movieInput.addEventListener(
+    "input",
+    function() {
+
+        if (
+            movieInput.value.trim().length > 0
+        ) {
+
+            message.innerHTML = "";
+
+            searchButton.disabled = false;
+
+        }
+
+    }
+);
+
+
+/* =========================================================
+   ENTER KEY
+   ========================================================= */
+
+movieInput.addEventListener(
+    "keydown",
+    function(event) {
+
+        if (
+            event.key === "Enter" &&
+            movieInput.value.trim().length > 0
+        ) {
+
+            event.preventDefault();
+
+            movieForm.requestSubmit();
+
+        }
+
+    }
+);
+
+
+</script>
+
 
 </body>
 
