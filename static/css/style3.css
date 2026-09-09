@@ -1,3 +1,7 @@
+/* ============================================================
+   RESET
+   ============================================================ */
+
 * {
     box-sizing: border-box;
     margin: 0;
@@ -5,9 +9,9 @@
 }
 
 
-/* =====================================================
+/* ============================================================
    HTML
-   ===================================================== */
+   ============================================================ */
 
 html {
     scrollbar-width: none;
@@ -19,9 +23,9 @@ html::-webkit-scrollbar {
 }
 
 
-/* =====================================================
+/* ============================================================
    BODY
-   ===================================================== */
+   ============================================================ */
 
 body {
     background: rgb(21, 21, 21);
@@ -31,35 +35,15 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
    MOVIE CARD
-   ===================================================== */
+   ============================================================ */
 
-.movie-card {
-    position: relative;
-
-    width: 90%;
-    max-width: 1380px;
-
-    min-height: 760px;
-
-    margin: 30px auto;
-
-    overflow: hidden;
-
-    border-radius: 18px;
-
-    background: #080808;
-
-    box-shadow:
-        0 20px 60px rgba(0, 0, 0, 0.8);
-}
 .movie-card {
     position: relative;
 
     width: 90%;
     max-width: 1280px;
-
     min-height: 760px;
 
     margin: 30px auto;
@@ -68,16 +52,16 @@ body {
 
     border-radius: 18px;
 
-    background: #000000;
+    background: #000;
 
     box-shadow:
         0 20px 60px rgba(0, 0, 0, 0.8);
 }
 
 
-/* =====================================================
+/* ============================================================
    BACKGROUND
-   ===================================================== */
+   ============================================================ */
 
 .background {
     position: absolute;
@@ -86,30 +70,25 @@ body {
     left: 0;
 
     width: 100%;
-
-    /* IMPORTANT: background keeps original height */
     height: 760px;
 
     z-index: 0;
 
     background-repeat: no-repeat;
-
     background-size: cover;
-
     background-position: center center;
 
     filter: grayscale(100%);
 
-    /* REMOVE THIS */
     transform: none;
 
     pointer-events: none;
 }
 
 
-/* =====================================================
+/* ============================================================
    OVERLAY
-   ===================================================== */
+   ============================================================ */
 
 .overlay {
     position: absolute;
@@ -118,8 +97,6 @@ body {
     left: 0;
 
     width: 100%;
-
-    /* Same fixed height as background */
     height: 760px;
 
     z-index: 1;
@@ -137,9 +114,9 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
    CONTENT
-   ===================================================== */
+   ============================================================ */
 
 .content {
     position: relative;
@@ -147,7 +124,6 @@ body {
     z-index: 2;
 
     display: flex;
-
     align-items: flex-start;
 
     gap: 55px;
@@ -158,92 +134,76 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
    POSTER BOX
-   IMPORTANT:
-   FIXED SIZE
-   ===================================================== */
+   ============================================================ */
 
 .poster-box {
     flex: 0 0 350px;
 
     width: 350px;
-
     height: 560px;
 
     min-width: 350px;
     min-height: 560px;
+
     max-width: 350px;
     max-height: 560px;
 
     overflow: hidden;
 
-    border-radius: 12px;
+    align-self: flex-start;
 
     border: 2px solid #444;
+    border-radius: 12px;
 
     background: #111;
 
     box-shadow:
         0 15px 45px rgba(0, 0, 0, 0.9);
-
-    /*
-       Prevent flex layout from resizing
-       the poster when download status appears.
-    */
-    align-self: flex-start;
 }
 
 
-/* =====================================================
+/* ============================================================
    POSTER IMAGE
-   ===================================================== */
+   ============================================================ */
 
 .poster {
     display: block;
 
     width: 100% !important;
-
     height: 100% !important;
 
     min-width: 100%;
-
     min-height: 100%;
 
     max-width: none;
-
     max-height: none;
 
     object-fit: cover;
-
     object-position: center;
 
-    /*
-       Important:
-       image will NEVER stretch with content.
-    */
     flex-shrink: 0;
 }
 
 
-/* =====================================================
+/* ============================================================
    MOVIE INFORMATION
-   ===================================================== */
+   ============================================================ */
 
 .movie-info {
     flex: 1 1 auto;
 
     min-width: 0;
-
     max-width: 800px;
 
     padding-top: 0;
 }
 
 
-/* =====================================================
+/* ============================================================
    MOVIE TITLE
-   ===================================================== */
+   ============================================================ */
 
 .movie-info h1 {
     font-size: 58px;
@@ -264,9 +224,9 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
    DETAILS
-   ===================================================== */
+   ============================================================ */
 
 .details {
     display: grid;
@@ -274,7 +234,6 @@ body {
     grid-template-columns: 1fr 1fr;
 
     column-gap: 45px;
-
     row-gap: 0;
 
     width: 100%;
@@ -283,9 +242,9 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
    DETAIL
-   ===================================================== */
+   ============================================================ */
 
 .detail {
     display: flex;
@@ -305,9 +264,9 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
    DETAIL KEY
-   ===================================================== */
+   ============================================================ */
 
 .detail-key {
     color: #999;
@@ -322,9 +281,9 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
    DETAIL VALUE
-   ===================================================== */
+   ============================================================ */
 
 .detail-value {
     color: #fff;
@@ -337,9 +296,9 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
    QUALITY
-   ===================================================== */
+   ============================================================ */
 
 .quality {
     display: flex;
@@ -351,18 +310,15 @@ body {
     width: 100%;
 
     margin-top: 20px;
-
     margin-bottom: 25px;
 
     padding: 15px 18px;
 
-    border:
-        1px solid rgba(255, 255, 255, 0.20);
+    border: 1px solid rgba(255, 255, 255, 0.20);
 
     border-radius: 7px;
 
-    background:
-        rgba(0, 0, 0, 0.45);
+    background: rgba(0, 0, 0, 0.45);
 }
 
 
@@ -384,9 +340,24 @@ body {
 }
 
 
-/* =====================================================
-   DOWNLOAD BUTTON CONTAINER
-   ===================================================== */
+/* ============================================================
+   MAIN BUTTONS
+   ============================================================ */
+
+.main-buttons {
+    display: flex;
+
+    align-items: center;
+
+    gap: 14px;
+
+    flex-wrap: wrap;
+}
+
+
+/* ============================================================
+   DOWNLOAD BUTTONS
+   ============================================================ */
 
 .download-buttons {
     display: flex;
@@ -395,13 +366,13 @@ body {
 
     gap: 12px;
 
-    margin-top: 20px;
+    margin-top: 25px;
 }
 
 
-/* =====================================================
-   DOWNLOAD BUTTON
-   ===================================================== */
+/* ============================================================
+   DOWNLOAD / WATCH BUTTON
+   ============================================================ */
 
 .watch-btn {
     display: inline-flex;
@@ -409,7 +380,9 @@ body {
     align-items: center;
     justify-content: center;
 
-    padding: 15px 32px;
+    min-height: 52px;
+
+    padding: 0 32px;
 
     border: none;
 
@@ -455,9 +428,9 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
    COMPLETED BUTTON
-   ===================================================== */
+   ============================================================ */
 
 .watch-btn.download-completed {
     background: #22c55e !important;
@@ -468,9 +441,113 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
+   GO TO HOME BUTTON
+   ============================================================ */
+
+.home-btn {
+    display: inline-flex;
+
+    align-items: center;
+    justify-content: center;
+
+    gap: 12px;
+
+    min-height: 52px;
+    min-width: 245px;
+
+    padding: 0 25px;
+
+    border: 1px solid #555;
+
+    border-radius: 8px;
+
+    background: #333;
+
+    color: #fff;
+
+    font-size: 15px;
+
+    font-weight: 700;
+
+    letter-spacing: 0.3px;
+
+    cursor: pointer;
+
+    transition:
+        background 0.2s ease,
+        border-color 0.2s ease,
+        transform 0.2s ease;
+}
+
+
+/* ============================================================
+   GO TO HOME IMAGE
+   ============================================================ */
+
+.home-btn img {
+    display: block;
+
+    width: 32px !important;
+    height: 32px !important;
+
+    min-width: 32px;
+    min-height: 32px;
+
+    max-width: 32px;
+    max-height: 32px;
+
+    object-fit: contain;
+
+    flex-shrink: 0;
+
+    border: none !important;
+    outline: none !important;
+
+    box-shadow: none !important;
+
+    background: transparent !important;
+
+    opacity: 0.75;
+
+    transition:
+        opacity 0.2s ease,
+        transform 0.2s ease;
+}
+
+
+/* ============================================================
+   HOME BUTTON HOVER
+   ============================================================ */
+
+.home-btn:hover {
+    background: #3d3d3d;
+
+    border-color: #666;
+
+    transform: translateY(-2px);
+}
+
+
+.home-btn:hover img {
+    opacity: 1;
+
+    transform: scale(1.05);
+}
+
+
+/* ============================================================
+   HOME BUTTON ACTIVE
+   ============================================================ */
+
+.home-btn:active {
+    transform: translateY(0);
+}
+
+
+/* ============================================================
    CANCEL BUTTON
-   ===================================================== */
+   ============================================================ */
 
 .cancel-btn {
     display: inline-flex;
@@ -478,26 +555,27 @@ body {
     align-items: center;
     justify-content: center;
 
-    padding: 15px 28px;
+    min-height: 50px;
 
-    border: 1px solid #444;
+    padding: 0 25px;
 
-    border-radius: 7px;
+    border: 1px solid #ff3b3b;
 
-    background: #252525;
+    border-radius: 8px;
 
-    color: #fff;
+    background: transparent;
 
-    font-size: 14px;
+    color: #ff3b3b;
 
-    font-weight: bold;
+    font-size: 15px;
 
-    letter-spacing: 0.5px;
+    font-weight: 700;
 
     cursor: pointer;
 
     transition:
         background 0.2s ease,
+        color 0.2s ease,
         border-color 0.2s ease,
         transform 0.2s ease,
         opacity 0.2s ease;
@@ -505,9 +583,11 @@ body {
 
 
 .cancel-btn:hover {
-    background: #3a3a3a;
+    background: #ff3b3b;
 
-    border-color: #666;
+    color: #fff;
+
+    border-color: #ff3b3b;
 
     transform: translateY(-2px);
 }
@@ -527,45 +607,41 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
    DOWNLOAD STATUS
-   ===================================================== */
+   ============================================================ */
 
 .download-status {
     display: block;
 
     width: 100%;
 
-    margin-top: 25px;
+    margin-top: 28px;
 
-    padding: 20px;
+    padding: 24px;
 
-    border:
-        1px solid rgba(255, 255, 255, 0.15);
-
-    border-radius: 10px;
-
-    background:
-        rgba(0, 0, 0, 0.65);
-
-    /*
-       Download box belongs only to movie-info.
-       It cannot resize the poster.
-    */
     flex-shrink: 0;
+
+    border: 1px solid #333;
+
+    border-radius: 12px;
+
+    background: rgba(0, 0, 0, 0.55);
+
+    backdrop-filter: blur(8px);
 }
 
 
-/* =====================================================
+/* ============================================================
    DOWNLOAD TITLE
-   ===================================================== */
+   ============================================================ */
 
 .download-title {
-    font-size: 18px;
+    margin-bottom: 20px;
 
-    font-weight: 600;
+    font-size: 21px;
 
-    margin-bottom: 18px;
+    font-weight: 700;
 
     color: #fff;
 
@@ -573,28 +649,28 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
    PROGRESS BOX
-   ===================================================== */
+   ============================================================ */
 
 .progress-box {
     width: 100%;
 
-    height: 8px;
+    height: 10px;
 
-    margin-bottom: 18px;
+    margin-bottom: 22px;
 
     overflow: hidden;
 
     border-radius: 10px;
 
-    background: #333;
+    background: #292929;
 }
 
 
-/* =====================================================
+/* ============================================================
    PROGRESS BAR
-   ===================================================== */
+   ============================================================ */
 
 .progress-bar {
     width: 0%;
@@ -605,13 +681,13 @@ body {
 
     background: #fff;
 
-    transition: width 0.3s ease;
+    transition: width 0.35s ease;
 }
 
 
-/* =====================================================
+/* ============================================================
    DOWNLOAD INFORMATION
-   ===================================================== */
+   ============================================================ */
 
 .download-info {
     display: flex;
@@ -623,6 +699,10 @@ body {
     gap: 30px;
 
     margin-top: 15px;
+
+    color: #aaa;
+
+    font-size: 15px;
 }
 
 
@@ -644,27 +724,27 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
    ERROR
-   ===================================================== */
+   ============================================================ */
 
 .download-error {
     color: #ef4444 !important;
 }
 
 
-/* =====================================================
+/* ============================================================
    SUCCESS
-   ===================================================== */
+   ============================================================ */
 
 .download-success {
     color: #22c55e !important;
 }
 
 
-/* =====================================================
+/* ============================================================
    TABLET
-   ===================================================== */
+   ============================================================ */
 
 @media (max-width: 1100px) {
 
@@ -702,9 +782,9 @@ body {
 }
 
 
-/* =====================================================
+/* ============================================================
    MOBILE
-   ===================================================== */
+   ============================================================ */
 
 @media (max-width: 900px) {
 
@@ -729,8 +809,6 @@ body {
         gap: 35px;
     }
 
-
-    /* Fixed poster size on mobile */
 
     .poster-box {
         flex: 0 0 270px;
@@ -793,6 +871,15 @@ body {
     }
 
 
+    .main-buttons {
+        width: 100%;
+
+        flex-direction: column;
+
+        align-items: stretch;
+    }
+
+
     .download-buttons {
         width: 100%;
 
@@ -802,16 +889,30 @@ body {
     }
 
 
+    .main-buttons button,
     .watch-btn,
-    .cancel-btn {
+    .cancel-btn,
+    .home-btn {
         width: 100%;
+    }
+
+
+    .download-info {
+        flex-direction: column;
+
+        gap: 10px;
+    }
+
+
+    .download-status {
+        padding: 18px;
     }
 }
 
 
-/* =====================================================
+/* ============================================================
    SMALL MOBILE
-   ===================================================== */
+   ============================================================ */
 
 @media (max-width: 500px) {
 
@@ -872,5 +973,82 @@ body {
 
     .download-title {
         font-size: 16px;
+    }
+
+
+    .home-btn {
+        min-height: 50px;
+
+        padding: 0 20px;
+    }
+
+
+    .home-btn img {
+        width: 28px !important;
+        height: 28px !important;
+
+        min-width: 28px;
+        min-height: 28px;
+
+        max-width: 28px;
+        max-height: 28px;
+    }
+}
+
+
+/* ============================================================
+   EXTRA SMALL MOBILE
+   ============================================================ */
+
+@media (max-width: 380px) {
+
+    .content {
+        padding-left: 14px;
+        padding-right: 14px;
+    }
+
+
+    .poster-box {
+        width: 210px;
+        min-width: 210px;
+        max-width: 210px;
+
+        height: 335px;
+        min-height: 335px;
+        max-height: 335px;
+    }
+
+
+    .movie-info h1 {
+        font-size: 28px;
+    }
+
+
+    .quality {
+        gap: 10px;
+
+        padding: 13px;
+    }
+
+
+    .quality strong {
+        font-size: 15px;
+    }
+
+
+    .download-status {
+        padding: 14px;
+    }
+
+
+    .home-btn img {
+        width: 26px !important;
+        height: 26px !important;
+
+        min-width: 26px;
+        min-height: 26px;
+
+        max-width: 26px;
+        max-height: 26px;
     }
 }
