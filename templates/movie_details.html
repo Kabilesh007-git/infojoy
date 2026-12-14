@@ -8,10 +8,10 @@
     <meta name="viewport"
           content="width=device-width, initial-scale=1.0">
 
-    <title>INFOJOY {{ movie }}</title>
+    <title>INFOJOY | {{ movie }}</title>
 
     <link rel="stylesheet"
-          href="{{ url_for('static', filename='css/style3.css') }}">
+          href="{{ url_for('static', filename='css/style3.css') }}?v=41">
 
     <link rel="icon"
           type="image/svg+xml"
@@ -19,158 +19,240 @@
 
 </head>
 
-
 <body>
 
+<div class="movie-page">
 
-<div class="movie-card">
-
-
-    <!-- ================================================= -->
     <!-- BACKGROUND -->
-    <!-- ================================================= -->
 
     <div class="background"
-         style="background-image: url('{{ bg_poster }}');">
+         {% if bg_poster %}
+         style="background-image: url('{{ bg_poster }}');"
+         {% endif %}>
     </div>
 
-    <div class="overlay"></div>
+    <div class="background-overlay"></div>
 
 
-    <!-- ================================================= -->
+    <!-- NAVIGATION -->
+
+    <header class="navbar">
+
+        <a href="/" class="logo">
+            INFOJOY
+        </a>
+
+        <a href="/" class="home-btn">
+            ← Home
+        </a>
+
+    </header>
+
+
     <!-- MAIN CONTENT -->
-    <!-- ================================================= -->
 
-    <div class="content">
+    <main class="content">
 
-
-        <!-- ================================================= -->
         <!-- POSTER -->
-        <!-- ================================================= -->
 
-        <div class="poster-box">
+        <section class="poster-section">
+
+            {% if poster %}
 
             <img
                 src="{{ poster }}"
-                class="poster"
                 alt="{{ movie }} poster"
+                class="poster"
                 onerror="this.style.display='none';"
             >
 
-        </div>
+            {% else %}
+
+            <div class="poster-placeholder">
+                POSTER UNAVAILABLE
+            </div>
+
+            {% endif %}
+
+        </section>
 
 
-        <!-- ================================================= -->
         <!-- MOVIE INFORMATION -->
-        <!-- ================================================= -->
 
-        <div class="movie-info">
-
-
-            <h1>
-                {{ movie }}
-            </h1>
+        <section class="movie-information">
 
 
-            <!-- ================================================= -->
-            <!-- DETAILS -->
-            <!-- ================================================= -->
+            <!-- TITLE -->
 
-            <div class="details">
+            <div class="title-section">
 
-                {% for key, value in details.items() %}
+                <span class="movie-label">
+                    MOVIE DETAILS
+                </span>
 
-                <div class="detail">
+                <h1>{{ movie }}</h1>
 
-                    <span class="detail-key">
-                        {{ key }}
-                    </span>
+                <div class="release">
 
-                    <span class="detail-value">
-                        {{ value }}
-                    </span>
+                    {{ details.get('Added On', 'Release date unavailable') }}
 
                 </div>
-
-                {% endfor %}
 
             </div>
 
 
-            <!-- ================================================= -->
-            <!-- SELECTED QUALITY -->
-            <!-- ================================================= -->
+            <!-- RATING -->
 
-            <div class="quality">
+            <div class="rating">
 
-                <span>
-                    SELECTED QUALITY
+                <span class="stars">
+                    ★★★★★
                 </span>
 
                 <strong>
-                    {{ quality }}
+                    {{ details.get('Movie Rating', 'N/A') }}
                 </strong>
 
             </div>
 
 
-            <!-- ================================================= -->
-            <!-- BUTTONS -->
-            <!-- ================================================= -->
+            <!-- OVERVIEW -->
 
-            <div class="main-buttons">
+            <div class="overview">
 
-                <button
-                    class="watch-btn"
-                    id="downloadBtn"
-                    onclick="startDownload()">
+                <h2>Movie Information</h2>
 
-                    DOWNLOAD
-
-                </button>
-
-
-                <button
-                    class="home-btn"
-                    onclick="goHome()">
-
-                    <img
-                            src="{{ url_for('static', filename='images/home.svg') }}"
-                            alt="Search"> GO TO HOME
-
-                </button>
+                <p>
+                    {{ details.get('Genres', 'No description available.') }}
+                </p>
 
             </div>
 
 
-            <!-- ================================================= -->
-            <!-- DOWNLOAD STATUS -->
-            <!-- ================================================= -->
+            <!-- MAIN DETAILS -->
 
-            <div
-                id="downloadStatus"
-                class="download-status"
-                style="display:none;">
+            <div class="details-grid">
 
 
-                <!-- ================================================= -->
-                <!-- TITLE -->
-                <!-- ================================================= -->
+                <div class="detail-card">
 
-                <div
-                    class="download-title"
-                    id="downloadTitle">
+                    <span>Director</span>
 
-                    Downloading...
+                    <strong>
+                        {{ details.get('Director', 'N/A') }}
+                    </strong>
 
                 </div>
 
 
-                <!-- ================================================= -->
-                <!-- PROGRESS BAR -->
-                <!-- ================================================= -->
+                <div class="detail-card">
 
-                <div class="progress-box">
+                    <span>Starring</span>
+
+                    <strong>
+                        {{ details.get('Starring', 'N/A') }}
+                    </strong>
+
+                </div>
+
+
+                <div class="detail-card">
+
+                    <span>Runtime</span>
+
+                    <strong>
+                        {{ details.get('Duration', 'N/A') }}
+                    </strong>
+
+                </div>
+
+
+                <div class="detail-card">
+
+                    <span>Language</span>
+
+                    <strong>
+                        {{ details.get('Language', 'N/A') }}
+                    </strong>
+
+                </div>
+
+
+                <div class="detail-card">
+
+                    <span>File Size</span>
+
+                    <strong>
+                        {{ details.get('File Size', 'N/A') }}
+                    </strong>
+
+                </div>
+
+
+                <div class="detail-card">
+
+                    <span>Resolution</span>
+
+                    <strong>
+                        {{ details.get('Video Resolution', 'N/A') }}
+                    </strong>
+
+                </div>
+
+
+                <div class="detail-card">
+
+                    <span>Quality</span>
+
+                    <strong>
+                        {{ quality }}
+                    </strong>
+
+                </div>
+
+
+                <div class="detail-card">
+
+                    <span>Format</span>
+
+                    <strong>
+                        {{ details.get('Download Format', 'N/A') }}
+                    </strong>
+
+                </div>
+
+
+            </div>
+
+
+            <!-- DOWNLOAD STATUS -->
+
+            <div class="download-section">
+
+                <div class="download-header">
+
+                    <div>
+
+                        <span class="section-label">
+                            DOWNLOAD STATUS
+                        </span>
+
+                        <h2 id="downloadTitle">
+                            Ready
+                        </h2>
+
+                    </div>
+
+                    <span id="downloadPercentage">
+                        0%
+                    </span>
+
+                </div>
+
+
+                <!-- PROGRESS -->
+
+                <div class="progress-track">
 
                     <div
                         id="progressBar"
@@ -180,1348 +262,405 @@
                 </div>
 
 
-                <!-- ================================================= -->
-                <!-- PROGRESS + SPEED -->
-                <!-- ================================================= -->
+                <!-- DOWNLOAD INFORMATION -->
 
-                <div class="download-info">
+                <div class="download-stats">
 
-                    <span>
+                    <div>
 
-                        Progress:
-
-                        <strong id="percentage">
-                            0%
-                        </strong>
-
-                    </span>
-
-
-                    <span>
-
-                        Speed:
+                        <span>Speed</span>
 
                         <strong id="speed">
-                            0.00 MB/s
+                            0 MB/s
                         </strong>
 
-                    </span>
-
-                </div>
+                    </div>
 
 
-                <!-- ================================================= -->
-                <!-- TIME + ETA -->
-                <!-- ================================================= -->
+                    <div>
 
-                <div class="download-info">
-
-                    <span>
-
-                        Time:
-
-                        <strong id="elapsed">
-                            00:00:00
-                        </strong>
-
-                    </span>
-
-
-                    <span>
-
-                        ETA:
-
-                        <strong id="eta">
-                            00:00:00
-                        </strong>
-
-                    </span>
-
-                </div>
-
-
-                <!-- ================================================= -->
-                <!-- DOWNLOADED + TOTAL -->
-                <!-- ================================================= -->
-
-                <div class="download-info">
-
-                    <span>
-
-                        Downloaded:
+                        <span>Downloaded</span>
 
                         <strong id="downloaded">
-                            0.00 MB
+                            0 MB
                         </strong>
 
-                    </span>
+                    </div>
 
 
-                    <span>
+                    <div>
 
-                        Size:
+                        <span>Time</span>
 
-                        <strong id="total">
-                            Unknown
+                        <strong id="elapsed">
+                            00:00
                         </strong>
 
-                    </span>
+                    </div>
+
+
+                    <div>
+
+                        <span>ETA</span>
+
+                        <strong id="eta">
+                            00:00
+                        </strong>
+
+                    </div>
 
                 </div>
 
 
-                <!-- ================================================= -->
-                <!-- CANCEL -->
-                <!-- ================================================= -->
+                <!-- BUTTONS -->
 
                 <div class="download-buttons">
 
                     <button
+                        id="downloadBtn"
+                        class="download-btn"
+                        onclick="startDownload()">
+
+                        START DOWNLOAD
+
+                    </button>
+
+                    <button
                         id="cancelBtn"
                         class="cancel-btn"
-                        onclick="cancelDownload()">
+                        onclick="cancelDownload()"
+                        style="display:none;">
 
-                        CANCEL DOWNLOAD
+                        CANCEL
 
                     </button>
 
                 </div>
 
-
             </div>
 
 
-        </div>
+        </section>
 
-    </div>
+    </main>
 
 </div>
 
 
+<!-- JAVASCRIPT -->
 
 <script>
 
-
-/* ============================================================
-   GLOBAL VARIABLES
-   ============================================================ */
-
-let checkingDownload = false;
-
-let cancellingDownload = false;
-
-let downloadSession = 0;
+let polling = false;
+let cancelling = false;
+let timer = null;
 
 
-/*
- * Local elapsed timer.
- *
- * This runs independently from Flask.
- *
- * Therefore the elapsed time changes every
- * 1 second even if the backend takes longer
- * to send another status update.
- */
+// ==========================================================
+// ELEMENTS
+// ==========================================================
 
-let elapsedTimer = null;
+const elements = {
 
-let elapsedStartTime = null;
+    title: document.getElementById("downloadTitle"),
+
+    percentage: document.getElementById("downloadPercentage"),
+
+    progress: document.getElementById("progressBar"),
+
+    speed: document.getElementById("speed"),
+
+    downloaded: document.getElementById("downloaded"),
+
+    elapsed: document.getElementById("elapsed"),
+
+    eta: document.getElementById("eta"),
+
+    downloadBtn: document.getElementById("downloadBtn"),
+
+    cancelBtn: document.getElementById("cancelBtn")
+
+};
 
 
-/* ============================================================
-   FORMAT TIME
-   ============================================================ */
+// ==========================================================
+// FORMAT SIZE
+// ==========================================================
 
-function formatTime(totalSeconds) {
+function formatSize(value) {
 
-    totalSeconds =
-        Math.max(
-            0,
-            Math.floor(
-                Number(totalSeconds) || 0
-            )
-        );
+    value = Number(value) || 0;
 
-    const hours =
-        Math.floor(
-            totalSeconds / 3600
-        );
+    if (value >= 1000) {
 
-    const minutes =
-        Math.floor(
-            (totalSeconds % 3600) / 60
-        );
+        return (value / 1000).toFixed(2) + " GB";
 
-    const seconds =
-        totalSeconds % 60;
+    }
 
-    return (
+    return value.toFixed(2) + " MB";
 
-        String(hours).padStart(2, "0") +
-
-        ":" +
-
-        String(minutes).padStart(2, "0") +
-
-        ":" +
-
-        String(seconds).padStart(2, "0")
-    );
 }
 
 
-/* ============================================================
-   START ELAPSED TIMER
-   ============================================================ */
+// ==========================================================
+// START DOWNLOAD
+// ==========================================================
 
-function startElapsedTimer() {
+async function startDownload() {
 
-    stopElapsedTimer();
+    if (polling) return;
 
-    elapsedStartTime =
-        Date.now();
+    polling = true;
 
+    cancelling = false;
 
-    /*
-     * Immediately show 00:00:00
-     */
+    elements.downloadBtn.disabled = true;
 
-    const elapsedElement =
-        document.getElementById(
-            "elapsed"
-        );
+    elements.downloadBtn.innerText = "STARTING...";
 
-    if (elapsedElement) {
+    elements.cancelBtn.style.display = "inline-block";
 
-        elapsedElement.innerText =
-            "00:00:00";
-    }
+    elements.title.innerText = "Starting download...";
 
+    elements.progress.style.width = "0%";
 
-    /*
-     * Update exactly once every second.
-     */
+    elements.percentage.innerText = "0%";
 
-    elapsedTimer =
-        setInterval(
-            function () {
+    try {
 
-                if (
-                    elapsedStartTime === null
-                ) {
-
-                    return;
-                }
-
-                const elapsedSeconds =
-                    (
-                        Date.now() -
-                        elapsedStartTime
-                    ) / 1000;
-
-
-                if (elapsedElement) {
-
-                    elapsedElement.innerText =
-                        formatTime(
-                            elapsedSeconds
-                        );
-                }
-
-            },
-            1000
-        );
-}
-
-
-/* ============================================================
-   STOP ELAPSED TIMER
-   ============================================================ */
-
-function stopElapsedTimer() {
-
-    if (
-        elapsedTimer !== null
-    ) {
-
-        clearInterval(
-            elapsedTimer
-        );
-    }
-
-    elapsedTimer =
-        null;
-
-    elapsedStartTime =
-        null;
-}
-
-
-/* ============================================================
-   FORMAT SIZE
-   ============================================================ */
-
-function formatSize(bytes) {
-
-    bytes =
-        Number(bytes);
-
-    if (
-        !Number.isFinite(bytes) ||
-        bytes < 0
-    ) {
-
-        return "Unknown";
-    }
-
-
-    if (
-        bytes >=
-        1024 * 1024 * 1024
-    ) {
-
-        return (
-            bytes /
-            (1024 * 1024 * 1024)
-        ).toFixed(2) + " GB";
-    }
-
-
-    return (
-        bytes /
-        (1024 * 1024)
-    ).toFixed(2) + " MB";
-}
-
-
-/* ============================================================
-   ELEMENTS
-   ============================================================ */
-
-function getDownloadElements() {
-
-    return {
-
-        status:
-            document.getElementById(
-                "downloadStatus"
-            ),
-
-        button:
-            document.getElementById(
-                "downloadBtn"
-            ),
-
-        title:
-            document.getElementById(
-                "downloadTitle"
-            ),
-
-        cancel:
-            document.getElementById(
-                "cancelBtn"
-            ),
-
-        progress:
-            document.getElementById(
-                "progressBar"
-            ),
-
-        percentage:
-            document.getElementById(
-                "percentage"
-            ),
-
-        speed:
-            document.getElementById(
-                "speed"
-            ),
-
-        elapsed:
-            document.getElementById(
-                "elapsed"
-            ),
-
-        eta:
-            document.getElementById(
-                "eta"
-            ),
-
-        downloaded:
-            document.getElementById(
-                "downloaded"
-            ),
-
-        total:
-            document.getElementById(
-                "total"
-            )
-    };
-}
-
-
-/* ============================================================
-   RESET UI
-   ============================================================ */
-
-function resetDownloadUI() {
-
-    const e =
-        getDownloadElements();
-
-    e.status.style.display =
-        "block";
-
-    e.button.disabled =
-        true;
-
-    e.button.innerText =
-        "DOWNLOADING...";
-
-    e.cancel.style.display =
-        "inline-flex";
-
-    e.cancel.disabled =
-        false;
-
-    e.cancel.innerText =
-        "CANCEL DOWNLOAD";
-
-    e.title.innerText =
-        "Connecting to download server...";
-
-    e.progress.style.width =
-        "0%";
-
-    e.percentage.innerText =
-        "0%";
-
-    e.speed.innerText =
-        "0.00 MB/s";
-
-    e.elapsed.innerText =
-        "00:00:00";
-
-    e.eta.innerText =
-        "00:00:00";
-
-    e.downloaded.innerText =
-        "0.00 MB";
-
-    e.total.innerText =
-        "Unknown";
-}
-
-
-/* ============================================================
-   RESET UI AFTER CANCEL
-   ============================================================ */
-
-function resetAfterCancel() {
-
-    stopElapsedTimer();
-
-    const e =
-        getDownloadElements();
-
-    e.title.innerText =
-        "Download Cancelled";
-
-    e.progress.style.width =
-        "0%";
-
-    e.percentage.innerText =
-        "0%";
-
-    e.speed.innerText =
-        "0.00 MB/s";
-
-    e.elapsed.innerText =
-        "00:00:00";
-
-    e.eta.innerText =
-        "00:00:00";
-
-    e.downloaded.innerText =
-        "0.00 MB";
-
-    e.button.disabled =
-        false;
-
-    e.button.innerText =
-        "DOWNLOAD";
-
-    e.cancel.style.display =
-        "none";
-
-    e.cancel.disabled =
-        false;
-
-    e.cancel.innerText =
-        "CANCEL DOWNLOAD";
-}
-
-
-/* ============================================================
-   UPDATE CARD
-   ============================================================ */
-
-function updateDownloadCard(data) {
-
-    const e =
-        getDownloadElements();
-
-
-    const movieName =
-        data.movie_name ||
-        "{{ movie }}";
-
-
-    /* ========================================================
-       TITLE
-       ======================================================== */
-
-    if (
-        data.status === "connecting"
-    ) {
-
-        e.title.innerText =
-            "Connecting: " +
-            movieName;
-
-    }
-
-    else if (
-        data.status === "starting"
-    ) {
-
-        e.title.innerText =
-            "Starting: " +
-            movieName;
-
-    }
-
-    else if (
-        data.status === "downloading"
-    ) {
-
-        e.title.innerText =
-            "Downloading: " +
-            movieName;
-
-    }
-
-    else if (
-        data.status === "cancelling"
-    ) {
-
-        e.title.innerText =
-            "Cancelling: " +
-            movieName;
-
-    }
-
-    else if (
-        data.status === "completed"
-    ) {
-
-        e.title.innerText =
-            "Download Completed: " +
-            movieName;
-
-    }
-
-    else if (
-        data.status === "cancelled"
-    ) {
-
-        e.title.innerText =
-            "Download Cancelled: " +
-            movieName;
-
-    }
-
-    else if (
-        data.message
-    ) {
-
-        e.title.innerText =
-            data.message;
-    }
-
-
-    /* ========================================================
-       PERCENTAGE
-       ======================================================== */
-
-    let percentage =
-        Number(data.percentage);
-
-    if (
-        !Number.isFinite(
-            percentage
-        )
-    ) {
-
-        percentage = 0;
-    }
-
-    percentage =
-        Math.max(
-            0,
-            Math.min(
-                100,
-                percentage
-            )
-        );
-
-    e.percentage.innerText =
-        percentage.toFixed(2) +
-        "%";
-
-    e.progress.style.width =
-        percentage + "%";
-
-
-    /* ========================================================
-       SPEED
-       ======================================================== */
-
-    let speed =
-        Number(data.speed);
-
-    if (
-        !Number.isFinite(
-            speed
-        )
-    ) {
-
-        speed = 0;
-    }
-
-    /*
-     * Backend speed is bytes/sec.
-     * Convert to MB/sec.
-     */
-
-    const speedMB =
-        speed /
-        (1024 * 1024);
-
-    e.speed.innerText =
-        speedMB.toFixed(2) +
-        " MB/s";
-
-
-    /* ========================================================
-       ELAPSED
-       ======================================================== */
-
-    /*
-     * Do NOT continuously overwrite elapsed with the
-     * backend value while the local timer is running.
-     *
-     * This is what makes the timer smooth.
-     */
-
-    if (
-        data.status !== "downloading" &&
-        data.status !== "starting" &&
-        data.status !== "connecting" &&
-        data.status !== "cancelling"
-    ) {
-
-        e.elapsed.innerText =
-            data.elapsed ||
-            "00:00:00";
-    }
-
-
-    /* ========================================================
-       ETA
-       ======================================================== */
-
-    e.eta.innerText =
-        data.eta ||
-        "00:00:00";
-
-
-    /* ========================================================
-       DOWNLOADED
-       ======================================================== */
-
-    let downloaded =
-        Number(data.downloaded);
-
-    if (
-        Number.isFinite(
-            downloaded
-        )
-    ) {
-
-        e.downloaded.innerText =
-            formatSize(
-                downloaded
-            );
-
-    }
-    else {
-
-        e.downloaded.innerText =
-            "0.00 MB";
-    }
-
-
-    /* ========================================================
-       TOTAL
-       ======================================================== */
-
-    let total =
-        Number(data.total);
-
-    if (
-        Number.isFinite(total) &&
-        total > 0
-    ) {
-
-        e.total.innerText =
-            formatSize(
-                total
-            );
-
-    }
-    else {
-
-        e.total.innerText =
-            "Unknown";
-    }
-
-
-    /* ========================================================
-       STARTING
-       ======================================================== */
-
-    if (
-        data.status === "starting" ||
-        data.status === "connecting"
-    ) {
-
-        e.button.disabled =
-            true;
-
-        e.button.innerText =
-            "DOWNLOADING...";
-
-        e.cancel.style.display =
-            "inline-flex";
-
-        e.cancel.disabled =
-            false;
-    }
-
-
-    /* ========================================================
-       DOWNLOADING
-       ======================================================== */
-
-    if (
-        data.status === "downloading"
-    ) {
-
-        checkingDownload =
-            true;
-
-        e.button.disabled =
-            true;
-
-        e.button.innerText =
-            "DOWNLOADING...";
-
-        e.cancel.style.display =
-            "inline-flex";
-
-        e.cancel.disabled =
-            false;
-
-        e.cancel.innerText =
-            "CANCEL DOWNLOAD";
-    }
-
-
-    /* ========================================================
-       CANCELLING
-       ======================================================== */
-
-    if (
-        data.status === "cancelling"
-    ) {
-
-        e.cancel.disabled =
-            true;
-
-        e.cancel.innerText =
-            "CANCELLING...";
-    }
-
-
-    /* ========================================================
-       CANCELLED
-       ======================================================== */
-
-    if (
-        data.status === "cancelled"
-    ) {
-
-        checkingDownload =
-            false;
-
-        cancellingDownload =
-            false;
-
-        resetAfterCancel();
-    }
-
-
-    /* ========================================================
-       COMPLETED
-       ======================================================== */
-
-    if (
-        data.status === "completed"
-    ) {
-
-        checkingDownload =
-            false;
-
-        cancellingDownload =
-            false;
-
-        stopElapsedTimer();
-
-        e.percentage.innerText =
-            "100%";
-
-        e.progress.style.width =
-            "100%";
-
-        e.eta.innerText =
-            "00:00:00";
-
-        e.button.innerText =
-            "DOWNLOADED";
-
-        e.button.disabled =
-            true;
-
-        e.cancel.style.display =
-            "none";
-    }
-
-
-    /* ========================================================
-       ERROR
-       ======================================================== */
-
-    if (
-        data.status === "error"
-    ) {
-
-        checkingDownload =
-            false;
-
-        cancellingDownload =
-            false;
-
-        stopElapsedTimer();
-
-        e.title.innerText =
-            "Download Failed";
-
-        e.button.disabled =
-            false;
-
-        e.button.innerText =
-            "DOWNLOAD";
-
-        e.cancel.style.display =
-            "none";
-
-        console.error(
-            data.error
-        );
-    }
-}
-
-
-/* ============================================================
-   START DOWNLOAD
-   ============================================================ */
-
-function startDownload() {
-
-    if (
-        checkingDownload
-    ) {
-
-        return;
-    }
-
-    if (
-        cancellingDownload
-    ) {
-
-        return;
-    }
-
-
-    downloadSession++;
-
-
-    const session =
-        downloadSession;
-
-
-    checkingDownload =
-        true;
-
-    cancellingDownload =
-        false;
-
-
-    resetDownloadUI();
-
-
-    /*
-     * START LOCAL TIMER IMMEDIATELY.
-     *
-     * It does not wait for Flask.
-     */
-
-    startElapsedTimer();
-
-
-    fetch(
-        "/start_download",
-        {
-            method: "POST"
-        }
-    )
-
-    .then(response => {
-
-        return response.json();
-
-    })
-
-    .then(data => {
-
-        console.log(
-            "START:",
-            data
-        );
-
-        if (
-            !data.success
-        ) {
-
-            stopElapsedTimer();
-
-            checkingDownload =
-                false;
-
-            const e =
-                getDownloadElements();
-
-            e.button.disabled =
-                false;
-
-            e.button.innerText =
-                "DOWNLOAD";
-
-            e.cancel.style.display =
-                "none";
-
-            e.title.innerText =
-                data.error ||
-                "Download could not start";
-
-            return;
-        }
-
-        checkDownloadStatus(
-            session
-        );
-
-    })
-
-    .catch(error => {
-
-        console.error(
-            error
-        );
-
-        stopElapsedTimer();
-
-        checkingDownload =
-            false;
-
-        const e =
-            getDownloadElements();
-
-        e.button.disabled =
-            false;
-
-        e.button.innerText =
-            "DOWNLOAD";
-
-        e.cancel.style.display =
-            "none";
-
-        e.title.innerText =
-            "Download Failed";
-    });
-}
-
-
-/* ============================================================
-   CANCEL DOWNLOAD
-   ============================================================ */
-
-function cancelDownload() {
-
-    if (
-        cancellingDownload
-    ) {
-
-        return;
-    }
-
-    if (
-        !checkingDownload
-    ) {
-
-        return;
-    }
-
-
-    cancellingDownload =
-        true;
-
-
-    const e =
-        getDownloadElements();
-
-
-    e.cancel.disabled =
-        true;
-
-    e.cancel.innerText =
-        "CANCELLING...";
-
-
-    fetch(
-        "/cancel_download",
-        {
-            method: "POST"
-        }
-    )
-
-    .then(response => {
-
-        return response.json();
-
-    })
-
-    .then(data => {
-
-        console.log(
-            "CANCEL:",
-            data
-        );
-
-        if (
-            !data.success
-        ) {
-
-            cancellingDownload =
-                false;
-
-            e.cancel.disabled =
-                false;
-
-            e.cancel.innerText =
-                "CANCEL DOWNLOAD";
-
-            return;
-        }
-
-
-        /*
-         * Immediately show zero.
-         */
-
-        e.progress.style.width =
-            "0%";
-
-        e.percentage.innerText =
-            "0%";
-
-        e.downloaded.innerText =
-            "0.00 MB";
-
-        e.speed.innerText =
-            "0.00 MB/s";
-
-        e.elapsed.innerText =
-            "00:00:00";
-
-        e.eta.innerText =
-            "00:00:00";
-
-        e.title.innerText =
-            "Cancelling download...";
-
-
-        /*
-         * Stop the local timer.
-         */
-
-        stopElapsedTimer();
-
-
-        checkDownloadStatus(
-            downloadSession
-        );
-
-    })
-
-    .catch(error => {
-
-        console.error(
-            error
-        );
-
-        cancellingDownload =
-            false;
-
-        e.cancel.disabled =
-            false;
-
-        e.cancel.innerText =
-            "CANCEL DOWNLOAD";
-    });
-}
-
-
-/* ============================================================
-   CHECK DOWNLOAD STATUS
-   ============================================================ */
-
-function checkDownloadStatus(
-    session
-) {
-
-    if (
-        session !==
-        downloadSession
-    ) {
-
-        return;
-    }
-
-
-    if (
-        !checkingDownload &&
-        !cancellingDownload
-    ) {
-
-        return;
-    }
-
-
-    fetch(
-        "/download_status",
-        {
-            method: "GET",
-            cache: "no-store"
-        }
-    )
-
-    .then(response => {
-
-        return response.json();
-
-    })
-
-    .then(data => {
-
-        console.log(
-            "DOWNLOAD STATUS:",
-            data
-        );
-
-
-        if (
-            session !==
-            downloadSession
-        ) {
-
-            return;
-        }
-
-
-        updateDownloadCard(
-            data
-        );
-
-
-        /* ====================================================
-           CONTINUE
-           ==================================================== */
-
-        if (
-            data.running === true ||
-            data.status === "connecting" ||
-            data.status === "starting" ||
-            data.status === "downloading" ||
-            data.status === "cancelling"
-        ) {
-
-            setTimeout(
-                function () {
-
-                    checkDownloadStatus(
-                        session
-                    );
-
-                },
-                500
-            );
-        }
-
-    })
-
-    .catch(error => {
-
-        console.error(
-            "STATUS ERROR:",
-            error
-        );
-
-
-        if (
-            session ===
-            downloadSession
-        ) {
-
-            setTimeout(
-                function () {
-
-                    checkDownloadStatus(
-                        session
-                    );
-
-                },
-                1000
-            );
-        }
-    });
-}
-
-
-/* ============================================================
-   GO HOME
-   ============================================================ */
-
-function goHome() {
-
-    downloadSession++;
-
-    checkingDownload =
-        false;
-
-    cancellingDownload =
-        false;
-
-    stopElapsedTimer();
-
-    window.location.href =
-        "/";
-}
-
-
-/* ============================================================
-   PAGE LOAD
-   ============================================================ */
-
-window.addEventListener(
-    "load",
-    function () {
-
-        fetch(
-            "/download_status",
+        const response = await fetch(
+            "/start_download",
             {
-                cache: "no-store"
+                method: "POST"
             }
-        )
+        );
 
-        .then(response => {
+        const data = await response.json();
 
-            return response.json();
+        if (!data.success) {
 
-        })
+            throw new Error(data.error);
 
-        .then(data => {
+        }
 
-            console.log(
-                "BACKEND DOWNLOAD:",
-                data
-            );
+        checkStatus();
 
-
-            if (
-                data.running === true
-            ) {
-
-                downloadSession++;
-
-                checkingDownload =
-                    true;
-
-                resetDownloadUI();
-
-                updateDownloadCard(
-                    data
-                );
-
-
-                /*
-                 * Start a local timer when recovering
-                 * an active download.
-                 */
-
-                startElapsedTimer();
-
-
-                checkDownloadStatus(
-                    downloadSession
-                );
-            }
-
-        })
-
-        .catch(error => {
-
-            console.error(
-                "Initial status error:",
-                error
-            );
-        });
     }
-);
+
+    catch (error) {
+
+        polling = false;
+
+        elements.title.innerText = error.message;
+
+        elements.downloadBtn.disabled = false;
+
+        elements.downloadBtn.innerText = "START DOWNLOAD";
+
+        elements.cancelBtn.style.display = "none";
+
+    }
+
+}
+
+
+// ==========================================================
+// CHECK DOWNLOAD STATUS
+// ==========================================================
+
+async function checkStatus() {
+
+    if (!polling) return;
+
+    try {
+
+        const response = await fetch(
+            "/download_status"
+        );
+
+        const data = await response.json();
+
+
+        // STATUS TITLE
+
+        const titles = {
+
+            starting: "Starting download...",
+
+            downloading: "Downloading...",
+
+            cancelling: "Cancelling...",
+
+            cancelled: "Download cancelled",
+
+            completed: "Download completed",
+
+            error: "Download failed"
+
+        };
+
+        elements.title.innerText =
+            titles[data.status] || data.message || "Processing";
+
+
+        // PERCENTAGE
+
+        let percentage = Number(data.percentage) || 0;
+
+        percentage = Math.max(
+            0,
+            Math.min(100, percentage)
+        );
+
+        elements.percentage.innerText =
+            percentage.toFixed(2) + "%";
+
+        elements.progress.style.width =
+            percentage + "%";
+
+
+        // SPEED
+
+        elements.speed.innerText =
+            (Number(data.speed) || 0).toFixed(2) + " MB/s";
+
+
+        // DOWNLOADED
+
+        elements.downloaded.innerText =
+            formatSize(data.downloaded);
+
+
+        // TIME
+
+        elements.elapsed.innerText =
+            data.elapsed || "00:00";
+
+
+        // ETA
+
+        elements.eta.innerText =
+            data.eta || "00:00";
+
+
+        // COMPLETED
+
+        if (data.status === "completed") {
+
+            polling = false;
+
+            elements.downloadBtn.innerText = "COMPLETED";
+
+            elements.cancelBtn.style.display = "none";
+
+            return;
+
+        }
+
+
+        // CANCELLED
+
+        if (data.status === "cancelled") {
+
+            polling = false;
+
+            cancelling = false;
+
+            elements.downloadBtn.disabled = false;
+
+            elements.downloadBtn.innerText = "START DOWNLOAD";
+
+            elements.cancelBtn.style.display = "none";
+
+            return;
+
+        }
+
+
+        // ERROR
+
+        if (data.status === "error") {
+
+            polling = false;
+
+            elements.downloadBtn.disabled = false;
+
+            elements.downloadBtn.innerText = "RETRY";
+
+            elements.cancelBtn.style.display = "none";
+
+            console.error(data.error);
+
+            return;
+
+        }
+
+
+        // CONTINUE POLLING
+
+        timer = setTimeout(checkStatus, 1000);
+
+    }
+
+    catch (error) {
+
+        console.error(error);
+
+        timer = setTimeout(checkStatus, 2000);
+
+    }
+
+}
+
+
+// ==========================================================
+// CANCEL DOWNLOAD
+// ==========================================================
+
+async function cancelDownload() {
+
+    if (!polling || cancelling) return;
+
+    cancelling = true;
+
+    elements.cancelBtn.disabled = true;
+
+    elements.cancelBtn.innerText = "CANCELLING...";
+
+    try {
+
+        const response = await fetch(
+            "/cancel_download",
+            {
+                method: "POST"
+            }
+        );
+
+        const data = await response.json();
+
+        if (!data.success) {
+
+            throw new Error(data.error);
+
+        }
+
+    }
+
+    catch (error) {
+
+        cancelling = false;
+
+        elements.cancelBtn.disabled = false;
+
+        elements.cancelBtn.innerText = "CANCEL";
+
+        console.error(error);
+
+    }
+
+}
 
 </script>
-
 
 </body>
 

@@ -1,5 +1,7 @@
 import requests
 import re
+
+from urllib.parse import quote, urljoin
 from bs4 import BeautifulSoup
 
 
@@ -8,698 +10,366 @@ class ExtractBG:
     def __init__(self, movie_name, year):
 
         self.movie_name = str(movie_name).strip()
-        self.year = str(year).strip()
+        self.year = str(year).strip() if year else None
 
+        self.base_url = "https://www.themoviedb.org"
+
+        self.movie_url = None
         self.poster = None
         self.bg_poster = None
-        self.movie_url = None
 
-        self.session = requests.Session()
+        self.session = requests
 
-        self.session.headers.update({
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/142.0.0.0 Safari/537.36"
-            ),
-            "Accept": (
-                "text/html,application/xhtml+xml,"
-                "application/xml;q=0.9,image/avif,image/webp,"
-                "*/*;q=0.8"
-            ),
-            "Accept-Language": "en-US,en;q=0.9",
-            "Referer": "https://www.themoviedb.org/",
-        })
-
-
-    # ==================================================
-    # NORMALIZE
-    # ==================================================
+    # --------------------------------------------------
+    # NORMALIZE MOVIE NAME
+    # --------------------------------------------------
 
     def normalize(self, text):
 
-        if not text:
-            return ""
+        text = str(text).lower().strip()
 
-        text = text.lower()
+        text = re.sub(r"[^a-z0-9]", "", text)
 
-        text = re.sub(
-            r"\([^)]*\)",
-            " ",
-            text
-        )
+        return text
 
-        text = re.sub(
-            r"\[[^\]]*\]",
-            " ",
-            text
-        )
+    # --------------------------------------------------
+    # GET WEB PAGE
+    # --------------------------------------------------
 
-        text = re.sub(
-            r"[^a-z0-9\s]",
-            " ",
-            text
-        )
+    def get_page(self, url):
 
-        text = re.sub(
-            r"\s+",
-            " ",
-            text
-        )
+        try:
 
-        return text.strip()
+            response = self.session.get(
+                url,
+                timeout=20
+            )
 
+            if response.status_code == 200:
 
-    # ==================================================
-    # REQUEST
-    # ==================================================
+                return response.text
 
-    def get_page(self, url, params=None):
+            print("TMDB request failed:", response.status_code)
 
-        for attempt in range(1, 4):
+            return None
 
-            try:
+        except requests.RequestException as error:
 
-                print(
-                    f"\nREQUEST {attempt}/3"
-                )
+            print("Connection error:", error)
 
-                print(
-                    "URL:",
-                    url
-                )
+            return None
 
-                response = self.session.get(
-                    url,
-                    params=params,
-                    timeout=20,
-                    allow_redirects=True
-                )
-
-                print(
-                    "STATUS:",
-                    response.status_code
-                )
-
-                print(
-                    "FINAL URL:",
-                    response.url
-                )
-
-                if response.status_code == 200:
-
-                    return response
-
-            except requests.RequestException as e:
-
-                print(
-                    "REQUEST ERROR:",
-                    e
-                )
-
-        return None
-
-
-    # ==================================================
-    # STAGE ONE
-    # ==================================================
+    # --------------------------------------------------
+    # STAGE ONE - SEARCH MOVIE
+    # --------------------------------------------------
 
     def stage_one(self):
 
-        print("\n" + "=" * 50)
-        print("STAGE 1 - SEARCH MOVIE")
-        print("=" * 50)
+        print("\nTMDB EXTRACTION")
+
+        print("-" * 40)
+
+        print("Movie name:", self.movie_name)
+        print("Expected year:", self.year)
+
+        # Search URL
+
+        search_query = quote(self.movie_name)
 
         search_url = (
-            "https://www.themoviedb.org/search/movie"
+            f"{self.base_url}/search/movie?query={search_query}"
         )
 
-        params = {
-            "query": self.movie_name
-        }
+        print("\nSearching TMDB...")
 
-        response = self.get_page(
-            search_url,
-            params=params
-        )
+        html = self.get_page(search_url)
 
-        if response is None:
+        if not html:
 
-            print(
-                "TMDB SEARCH FAILED"
-            )
+            print("Search page unavailable")
 
             return False
 
+        soup = BeautifulSoup(html, "lxml")
 
-        # ==================================================
-        # PARSE SEARCH PAGE
-        # ==================================================
-
-        soup = BeautifulSoup(
-            response.text,
-            "html.parser"
+        movie_results = soup.find(
+            "div",
+            id="movie_results"
         )
 
+        if not movie_results:
 
-        # ==================================================
-        # FIND ALL MOVIE LINKS
-        # ==================================================
+            print("Movie results not found")
 
-        links = soup.find_all(
+            return False
+
+        cards = movie_results.select(
+            "div.media-card-list > div[data-object-id]"
+        )
+
+        if not cards:
+
+            print("No movies found")
+
+            return False
+
+        selected_card = None
+
+        expected_name = self.normalize(self.movie_name)
+
+        # --------------------------------------------------
+        # FIRST: EXACT TITLE + YEAR MATCH
+        # --------------------------------------------------
+
+        for card in cards:
+
+            title_element = card.select_one("h2 > span")
+
+            date_element = card.select_one(
+                "span.release_date"
+            )
+
+            link_element = card.find(
+                "a",
+                href=True
+            )
+
+            if not title_element or not date_element or not link_element:
+                continue
+
+            title = title_element.get_text(strip=True)
+
+            release_date = date_element.get_text(strip=True)
+
+            if (
+                expected_name == self.normalize(title)
+                and self.year
+                and self.year in release_date
+            ):
+
+                selected_card = card
+
+                break
+
+        # --------------------------------------------------
+        # SECOND: YEAR-BASED FALLBACK
+        # --------------------------------------------------
+
+        if not selected_card and self.year:
+
+            for card in cards:
+
+                date_element = card.select_one(
+                    "span.release_date"
+                )
+
+                link_element = card.find(
+                    "a",
+                    href=True
+                )
+
+                if not date_element or not link_element:
+                    continue
+
+                release_date = date_element.get_text(strip=True)
+
+                if self.year in release_date:
+
+                    selected_card = card
+
+                    break
+
+        # --------------------------------------------------
+        # NO MATCH
+        # --------------------------------------------------
+
+        if not selected_card:
+
+            print("Matching movie not found")
+
+            return False
+
+        # --------------------------------------------------
+        # GET SELECTED MOVIE URL
+        # --------------------------------------------------
+
+        link_element = selected_card.find(
             "a",
             href=True
         )
 
-        print(
-            "TOTAL LINKS:",
-            len(links)
+        self.movie_url = urljoin(
+            self.base_url,
+            link_element["href"]
         )
 
+        title_element = selected_card.select_one("h2 > span")
 
-        target = self.normalize(
-            self.movie_name
+        selected_title = (
+            title_element.get_text(strip=True)
+            if title_element
+            else self.movie_name
         )
 
-        found = None
+        print("\nSelected movie:", selected_title)
 
+        print("Loading movie details...")
 
-        # ==================================================
-        # CHECK LINKS
-        # ==================================================
+        # --------------------------------------------------
+        # EXTRACT POSTER AND BACKGROUND
+        # --------------------------------------------------
 
-        for link in links:
+        self.extract_images()
 
-            href = link.get(
-                "href"
-            )
+        if self.poster or self.bg_poster:
 
-            if not href:
-                continue
+            print("\nExtraction completed!")
 
+            return True
 
-            # Only movie links
-            if not href.startswith(
-                "/movie/"
-            ):
-                continue
+        print("\nMovie images not found")
 
+        return False
 
-            text = link.get_text(
-                " ",
-                strip=True
-            )
+    # --------------------------------------------------
+    # EXTRACT POSTER AND BACKGROUND
+    # --------------------------------------------------
 
-            if not text:
-                continue
+    def extract_images(self):
 
+        html = self.get_page(self.movie_url)
 
-            normalized_text = self.normalize(
-                text
-            )
+        if not html:
 
+            return
 
-            # Get parent card text
-            parent = link.find_parent(
-                class_=lambda x: x and (
-                    "card" in str(x).lower()
-                )
-            )
+        soup = BeautifulSoup(html, "lxml")
 
+        # --------------------------------------------------
+        # POSTER
+        # --------------------------------------------------
 
-            if parent:
+        img = soup.select_one("img.poster")
 
-                card_text = parent.get_text(
-                    " ",
-                    strip=True
-                )
+        if img:
 
-            else:
+            srcset = img.get("srcset", "")
 
-                card_text = text
+            for item in srcset.split(","):
 
+                parts = item.strip().split()
 
-            # ==================================================
-            # YEAR CHECK
-            # ==================================================
+                if len(parts) >= 2 and parts[-1] == "2x":
 
-            year_found = (
-                self.year in card_text
-            )
-
-
-            # ==================================================
-            # TITLE CHECK
-            # ==================================================
-
-            title_found = (
-                target in normalized_text
-                or normalized_text in target
-            )
-
-
-            print(
-                "CHECK:",
-                text,
-                "| YEAR:",
-                year_found,
-                "| HREF:",
-                href
-            )
-
-
-            if title_found and year_found:
-
-                found = href
-
-                print(
-                    "\nMOVIE FOUND:"
-                )
-
-                print(
-                    "TITLE:",
-                    text
-                )
-
-                print(
-                    "YEAR:",
-                    self.year
-                )
-
-                print(
-                    "HREF:",
-                    href
-                )
-
-                break
-
-
-        # ==================================================
-        # FALLBACK SEARCH
-        # ==================================================
-
-        if not found:
-
-            print(
-                "\nExact match not found."
-            )
-
-            print(
-                "Trying relaxed movie search..."
-            )
-
-
-            for link in links:
-
-                href = link.get(
-                    "href"
-                )
-
-                if not href:
-                    continue
-
-
-                if not href.startswith(
-                    "/movie/"
-                ):
-                    continue
-
-
-                text = link.get_text(
-                    " ",
-                    strip=True
-                )
-
-                normalized_text = self.normalize(
-                    text
-                )
-
-
-                if (
-                    target in normalized_text
-                    or normalized_text in target
-                ):
-
-                    found = href
-
-                    print(
-                        "RELAXED MATCH:",
-                        text
+                    self.poster = urljoin(
+                        self.base_url,
+                        parts[0]
                     )
 
                     break
 
-
-        # ==================================================
-        # MOVIE NOT FOUND
-        # ==================================================
-
-        if not found:
-
-            print(
-                "\nMOVIE NOT FOUND"
-            )
-
-            return False
-
-
-        # ==================================================
-        # FULL URL
-        # ==================================================
-
-        if found.startswith("/"):
-
-            self.movie_url = (
-                "https://www.themoviedb.org"
-                + found
-            )
-
-        else:
-
-            self.movie_url = found
-
-
-        print(
-            "\nMOVIE URL:",
-            self.movie_url
-        )
-
-
-        # ==================================================
-        # OPEN MOVIE PAGE
-        # ==================================================
-
-        movie_response = self.get_page(
-            self.movie_url
-        )
-
-
-        if movie_response is None:
-
-            print(
-                "MOVIE PAGE FAILED"
-            )
-
-            return False
-
-
-        # ==================================================
-        # EXTRACT IMAGES
-        # ==================================================
-
-        self.extract_images(
-            movie_response.text
-        )
-
-
-        print(
-            "\n" + "=" * 50
-        )
-
-        print(
-            "EXTRACTED"
-        )
-
-        print(
-            "POSTER:",
-            self.poster
-        )
-
-        print(
-            "BACKGROUND:",
-            self.bg_poster
-        )
-
-        print(
-            "=" * 50
-        )
-
-
-        return bool(
-            self.poster or self.bg_poster
-        )
-
-
-    # ==================================================
-    # IMAGE EXTRACTION
-    # ==================================================
-
-    def extract_images(self, html):
-
-        soup = BeautifulSoup(
-            html,
-            "html.parser"
-        )
-
-
-        # ==================================================
-        # NORMAL POSTER
-        # ==================================================
-
-        poster = soup.find(
-            "img",
-            class_=lambda x: x and (
-                "poster" in x
-            )
-        )
-
-
-        if poster:
-
-            print(
-                "\nPOSTER TAG FOUND"
-            )
-
-
-            srcset = poster.get(
-                "srcset"
-            )
-
-
-            if srcset:
-
-                print(
-                    "SRCSET FOUND"
-                )
-
-                parts = srcset.split(",")
-
-
-                for part in parts:
-
-                    part = part.strip()
-
-                    print(
-                        "SRCSET:",
-                        part
-                    )
-
-
-                    if part.endswith(
-                        "2x"
-                    ):
-
-                        self.poster = (
-                            part.rsplit(
-                                " ",
-                                1
-                            )[0]
-                        )
-
-                        break
-
-
-            # ==================================================
-            # FALLBACK SRC
-            # ==================================================
+            # Fallback to normal image URL
 
             if not self.poster:
 
-                src = poster.get(
-                    "src"
-                )
+                src = img.get("src")
 
                 if src:
 
-                    self.poster = src
+                    self.poster = urljoin(
+                        self.base_url,
+                        src
+                    )
 
+        # --------------------------------------------------
+        # BACKGROUND
+        # --------------------------------------------------
 
-        # ==================================================
-        # BACKGROUND IMAGE
-        # ==================================================
-
-        print(
-            "\nSEARCHING BACKGROUND..."
+        header = soup.select_one(
+            "div.header.large.first"
         )
 
+        if header:
 
-        # This catches:
-        #
-        # background-image: url('https://...')
-        #
+            style = header.get("style", "")
 
-        pattern = re.compile(
-            r"""
-            background-image
-            \s*:\s*
-            url
-            \s*\(
-            \s*
-            ['"]?
-            (https://media\.themoviedb\.org/t/p/[^'"\)\s]+)
-            ['"]?
-            \s*
-            \)
-            """,
-            re.IGNORECASE |
-            re.VERBOSE
-        )
-
-
-        matches = pattern.findall(
-            html
-        )
-
-
-        print(
-            "BACKGROUND MATCHES:",
-            len(matches)
-        )
-
-
-        # ==================================================
-        # SELECT LARGE BACKGROUND
-        # ==================================================
-
-        for url in matches:
-
-            print(
-                "BG CANDIDATE:",
-                url
+            match = re.search(
+                r"background-image:\s*url\(['\"]?(.*?)['\"]?\)",
+                style
             )
 
+            if match:
 
-            if (
-                "w1920" in url
-                or "w1280" in url
-                or "multi_faces" in url
-            ):
-
-                self.bg_poster = (
-                    url.strip()
+                self.bg_poster = urljoin(
+                    self.base_url,
+                    match.group(1)
                 )
 
-                break
-
-
-        # ==================================================
-        # FALLBACK
-        # ==================================================
+        # --------------------------------------------------
+        # FALLBACK: STYLE TAG
+        # --------------------------------------------------
 
         if not self.bg_poster:
 
-            for url in matches:
+            for style_tag in soup.find_all("style"):
 
-                self.bg_poster = (
-                    url.strip()
+                css = style_tag.get_text()
+
+                match = re.search(
+                    r"background-image:\s*url\(['\"]?(.*?)['\"]?\)",
+                    css
                 )
 
-                break
+                if match:
 
-
-        # ==================================================
-        # EXTRA BACKGROUND SEARCH
-        # ==================================================
-
-        if not self.bg_poster:
-
-            print(
-                "Trying direct TMDB image search..."
-            )
-
-
-            image_urls = re.findall(
-                r"https://media\.themoviedb\.org/t/p/[^\"'\s\)]+",
-                html,
-                re.IGNORECASE
-            )
-
-
-            for url in image_urls:
-
-                url = url.strip()
-
-
-                if (
-                    "w1920" in url
-                    or "w1280" in url
-                    or "multi_faces" in url
-                ):
-
-                    self.bg_poster = url
+                    self.bg_poster = urljoin(
+                        self.base_url,
+                        match.group(1)
+                    )
 
                     break
 
-
-    # ==================================================
+    # --------------------------------------------------
     # GET POSTER
-    # ==================================================
+    # --------------------------------------------------
 
     def get_poster(self):
 
         return self.poster
 
-
-    # ==================================================
+    # --------------------------------------------------
     # GET BACKGROUND
-    # ==================================================
+    # --------------------------------------------------
 
     def get_background(self):
 
         return self.bg_poster
 
 
-# ======================================================
-# TEST
-# ======================================================
+# --------------------------------------------------
+# DIRECT TEST
+# --------------------------------------------------
 
 if __name__ == "__main__":
 
-    movie = ExtractBG  
+    movie = "scene"
 
-    """(
-        "with love",
-        2026
-    )
+    year = "2026"
 
-    result = movie.stage_one()
+    extractor = ExtractBG(movie, year)
 
+    result = extractor.stage_one()
 
-    print("\n")
-    print("=" * 50)
+    print("\n" + "=" * 40)
+
     print("FINAL RESULT")
-    print("=" * 50)
 
-    print(
-        "SUCCESS:",
-        result
-    )
+    print("=" * 40)
 
-    print(
-        "POSTER:",
-        movie.poster
-    )
+    print("Success:", result)
 
-    print(
-        "BACKGROUND:",
-        movie.bg_poster
-    )
+    print("Movie URL:", extractor.movie_url)
 
-    print(
-        "MOVIE URL:",
-        movie.movie_url
-    )
+    print("Poster:", extractor.get_poster())
 
-    print(
-        "=" * 50
-    )"""
+    print("Background:", extractor.get_background())

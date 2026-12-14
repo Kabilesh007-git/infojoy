@@ -2,6 +2,8 @@ import os
 import time
 import requests
 
+from urllib.parse import urlparse
+
 
 class MovieDownloader:
 
@@ -38,7 +40,7 @@ class MovieDownloader:
             self.movie_name = "movie"
 
         # =====================================================
-        # VERCEL DETECTION
+        # DETECT VERCEL
         # =====================================================
 
         self.is_vercel = (
@@ -83,6 +85,10 @@ class MovieDownloader:
         if not filename:
             filename = "movie"
 
+        # =====================================================
+        # FILE PATH
+        # =====================================================
+
         self.filepath = os.path.join(
             self.folder,
             filename + ".mp4"
@@ -95,19 +101,12 @@ class MovieDownloader:
     def format_time(self, seconds):
 
         try:
-            seconds = max(
-                0,
-                int(seconds)
-            )
+            seconds = max(0, int(seconds))
         except (TypeError, ValueError):
             seconds = 0
 
         hours = seconds // 3600
-
-        minutes = (
-            seconds % 3600
-        ) // 60
-
+        minutes = (seconds % 3600) // 60
         seconds = seconds % 60
 
         if hours:
@@ -117,43 +116,58 @@ class MovieDownloader:
                 f"{seconds:02d}"
             )
 
-        return (
-            f"{minutes:02d}:"
-            f"{seconds:02d}"
-        )
+        return f"{minutes:02d}:{seconds:02d}"
 
     # =========================================================
-    # HEADERS
+    # CREATE HEADERS
     # =========================================================
 
     def get_headers(self):
 
         return {
-            "User-Agent": (
-                "Mozilla/5.0 "
-                "(Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 "
-                "(KHTML, like Gecko) "
-                "Chrome/142.0.0.0 "
-                "Safari/537.36"
-            ),
-
+            "User-Agent": "INFOJOY Authorized File Downloader",
             "Accept": "*/*",
-
             "Accept-Encoding": "identity",
-
             "Connection": "keep-alive"
         }
 
     # =========================================================
+    # VALIDATE URL
+    # =========================================================
+
+    def validate_url(self):
+
+        if not self.url:
+            raise ValueError("Download URL is missing")
+
+        parsed = urlparse(self.url)
+
+        if parsed.scheme != "https" and parsed.scheme != "http":
+            raise ValueError("Invalid URL scheme")
+
+        allowed_hosts = {
+            host.strip().lower()
+            for host in os.getenv(
+                "INFOJOY_ALLOWED_DOWNLOAD_HOSTS",
+                "localhost,127.0.0.1"
+            ).split(",")
+            if host.strip()
+        }
+
+        hostname = (parsed.hostname or "").lower()
+
+        if hostname not in allowed_hosts:
+            raise ValueError(
+                "Download host is not in the authorized server list"
+            )
+
+    # =========================================================
     # UPDATE STATUS
-    #
-    # IMPORTANT:
-    # DO NOT CHANGE status_data BACK TO status
     # =========================================================
 
     def update_status(
         self,
+        status,
         status_data,
         lock,
         **values
@@ -161,6 +175,7 @@ class MovieDownloader:
 
         with lock:
             status_data.update(values)
+            status.update(values)
 
     # =========================================================
     # SET ERROR
@@ -170,27 +185,30 @@ class MovieDownloader:
         self,
         status_data,
         lock,
-        message
+        message,
+        status=None
     ):
 
-        self.update_status(
-            status_data,
-            lock,
+        values = {
+            "status": "error",
+            "running": False,
+            "completed": False,
+            "cancelled": False,
+            "cancel_requested": False,
+            "error": message,
+            "message": message
+        }
 
-            status="error",
-
-            running=False,
-
-            completed=False,
-
-            cancelled=False,
-
-            cancel_requested=False,
-
-            error=message,
-
-            message=message
-        )
+        if status is not None:
+            self.update_status(
+                status,
+                status_data,
+                lock,
+                **values
+            )
+        else:
+            with lock:
+                status_data.update(values)
 
     # =========================================================
     # DOWNLOAD
@@ -198,93 +216,78 @@ class MovieDownloader:
 
     def download(
         self,
+        status,
         status_data,
         lock
     ):
+
+        response = None
+
+        downloaded = 0
+        total_size = 0
+
+        start_time = time.time()
 
         # =====================================================
         # CHECK URL
         # =====================================================
 
-        if not self.url:
+        try:
+            self.validate_url()
+
+        except ValueError as e:
 
             self.set_error(
                 status_data,
                 lock,
-                "Final download link not found"
+                str(e),
+                status
             )
 
-            raise Exception(
-                "Final download link not found"
-            )
-
-        print()
-        print("=" * 60)
-        print("DOWNLOAD START")
-        print("=" * 60)
-
-        print("Movie :", self.movie_name)
-        print("URL   :", self.url)
-        print("File  :", self.filepath)
-
-        print(
-            "Mode  :",
-            "VERCEL"
-            if self.is_vercel
-            else "LOCAL"
-        )
-
-        print("=" * 60)
-
-        response = None
-
-        downloaded = 0
-
-        total_size = 0
-
-        start_time = time.time()
+            raise
 
         # =====================================================
         # INITIAL STATUS
         # =====================================================
 
         self.update_status(
+            status,
             status_data,
             lock,
 
             status="connecting",
-
             running=True,
-
             completed=False,
-
             cancelled=False,
-
             cancel_requested=False,
 
             movie_name=self.movie_name,
 
             percentage=0,
-
             downloaded=0,
-
             total=0,
-
             speed=0,
 
             eta="00:00",
-
             elapsed="00:00",
 
             filename=self.filepath,
 
             error=None,
 
-            message=(
-                f"Connecting to "
-                f"{self.movie_name}..."
-            )
+            message=f"Connecting to {self.movie_name}..."
         )
+
+        print()
+        print("=" * 60)
+        print("DOWNLOAD START")
+        print("=" * 60)
+
+        print("Movie:", self.movie_name)
+        print("File:", self.filepath)
+        print("Environment:", "Vercel" if self.is_vercel else "Local")
+
+        print("=" * 60)
 
         # =====================================================
         # CONNECT
@@ -292,261 +295,81 @@ class MovieDownloader:
 
         try:
 
-            print()
-            print("Connecting to server...")
-
             response = requests.get(
                 self.url,
-
                 headers=self.get_headers(),
-
                 stream=True,
-
-                timeout=(
-                    20,
-                    120
-                ),
-
-                allow_redirects=True
+                timeout=(20, 120),
+                allow_redirects=False
             )
 
-            print(
-                "HTTP STATUS:",
-                response.status_code
-            )
+            print("HTTP STATUS:", response.status_code)
 
-            print(
-                "FINAL URL:",
-                response.url
-            )
-
-            print(
-                "CONTENT TYPE:",
-                response.headers.get(
-                    "Content-Type"
+            if response.is_redirect:
+                raise ValueError(
+                    "Redirect received. The destination must be "
+                    "separately verified and authorized."
                 )
-            )
-
-            print(
-                "CONTENT LENGTH:",
-                response.headers.get(
-                    "Content-Length"
-                )
-            )
-
-            print(
-                "CONTENT RANGE:",
-                response.headers.get(
-                    "Content-Range"
-                )
-            )
 
             response.raise_for_status()
 
-        except requests.exceptions.Timeout as e:
+            content_type = response.headers.get(
+                "Content-Type",
+                ""
+            ).lower()
 
-            message = (
-                "Download connection timed out: "
-                f"{e}"
-            )
-
-            self.set_error(
-                status_data,
-                lock,
-                message
-            )
-
-            raise Exception(message)
-
-        except requests.exceptions.ConnectionError as e:
-
-            message = (
-                "Could not connect to download server: "
-                f"{e}"
-            )
-
-            self.set_error(
-                status_data,
-                lock,
-                message
-            )
-
-            raise Exception(message)
-
-        except requests.exceptions.HTTPError as e:
-
-            message = (
-                "Download server returned HTTP "
-                f"{response.status_code}: {e}"
-            )
-
-            self.set_error(
-                status_data,
-                lock,
-                message
-            )
-
-            raise Exception(message)
-
-        except requests.RequestException as e:
-
-            message = (
-                "Download connection error: "
-                f"{e}"
-            )
-
-            self.set_error(
-                status_data,
-                lock,
-                message
-            )
-
-            raise Exception(message)
-
-        # =====================================================
-        # CONTENT LENGTH
-        # =====================================================
-
-        content_length = response.headers.get(
-            "Content-Length"
-        )
-
-        if content_length:
-
-            try:
-
-                total_size = int(
-                    content_length
+            if "text/html" in content_type:
+                raise ValueError(
+                    "The server returned an HTML page instead of a file."
                 )
 
-            except (
-                ValueError,
-                TypeError
-            ):
-
-                total_size = 0
-
-        # =====================================================
-        # CONTENT RANGE FALLBACK
-        # =====================================================
-
-        if total_size == 0:
-
-            content_range = response.headers.get(
-                "Content-Range"
+            content_length = response.headers.get(
+                "Content-Length"
             )
 
-            if (
-                content_range
-                and "/" in content_range
-            ):
-
+            if content_length:
                 try:
-
-                    total_part = (
-                        content_range
-                        .split("/")[-1]
-                        .strip()
-                    )
-
-                    if total_part.isdigit():
-
-                        total_size = int(
-                            total_part
-                        )
-
-                except Exception:
-
+                    total_size = int(content_length)
+                except (TypeError, ValueError):
                     total_size = 0
 
-        # =====================================================
-        # TOTAL MB
-        # =====================================================
+            total_mb = total_size / (1024 * 1024)
 
-        total_mb = (
-            total_size /
-            1024 /
-            1024
-        )
+            print("TOTAL SIZE:", total_size, "bytes")
+            print("TOTAL MB:", round(total_mb, 2))
 
-        print()
-        print(
-            "TOTAL SIZE:",
-            total_size,
-            "bytes"
-        )
+            # =================================================
+            # START STATUS
+            # =================================================
 
-        print(
-            "TOTAL MB:",
-            round(
-                total_mb,
-                2
+            self.update_status(
+                status,
+                status_data,
+                lock,
+
+                status="starting",
+                running=True,
+                completed=False,
+                cancelled=False,
+
+                total=round(total_mb, 2),
+                percentage=0,
+                downloaded=0,
+                speed=0,
+
+                eta="00:00",
+                elapsed="00:00",
+
+                message=f"Starting {self.movie_name}..."
             )
-        )
 
-        # =====================================================
-        # START STATUS
-        # =====================================================
+            # =================================================
+            # DOWNLOAD
+            # =================================================
 
-        self.update_status(
-            status_data,
-            lock,
+            chunk_size = 1024 * 1024
 
-            status="starting",
-
-            running=True,
-
-            completed=False,
-
-            cancelled=False,
-
-            cancel_requested=False,
-
-            movie_name=self.movie_name,
-
-            total=round(
-                total_mb,
-                2
-            ),
-
-            percentage=0,
-
-            downloaded=0,
-
-            speed=0,
-
-            eta="00:00",
-
-            elapsed="00:00",
-
-            filename=self.filepath,
-
-            error=None,
-
-            message=(
-                f"Starting download "
-                f"{self.movie_name}..."
-            )
-        )
-
-        # =====================================================
-        # CHUNK SIZE
-        # =====================================================
-
-        chunk_size = (
-            8 * 1024 * 1024
-        )
-
-        # =====================================================
-        # DOWNLOAD
-        # =====================================================
-
-        try:
-
-            with open(
-                self.filepath,
-                "wb"
-            ) as file:
+            with open(self.filepath, "wb") as file:
 
                 for chunk in response.iter_content(
                     chunk_size=chunk_size
@@ -556,11 +379,10 @@ class MovieDownloader:
                         continue
 
                     # =========================================
-                    # CHECK CANCEL
+                    # CHECK CANCELLATION
                     # =========================================
 
                     with lock:
-
                         cancel_requested = bool(
                             status_data.get(
                                 "cancel_requested",
@@ -569,62 +391,36 @@ class MovieDownloader:
                         )
 
                     if cancel_requested:
-
-                        print(
-                            "Stopping download..."
-                        )
-
                         break
 
                     # =========================================
-                    # WRITE
+                    # WRITE FILE
                     # =========================================
 
-                    file.write(
-                        chunk
-                    )
-
-                    downloaded += len(
-                        chunk
-                    )
+                    file.write(chunk)
+                    downloaded += len(chunk)
 
                     # =========================================
                     # TIME
                     # =========================================
 
-                    elapsed = (
-                        time.time()
-                        - start_time
-                    )
-
                     elapsed = max(
-                        elapsed,
+                        time.time() - start_time,
                         0.001
-                    )
-
-                    # =========================================
-                    # DOWNLOADED MB
-                    # =========================================
-
-                    downloaded_mb = (
-                        downloaded /
-                        1024 /
-                        1024
                     )
 
                     # =========================================
                     # SPEED
                     # =========================================
 
-                    speed_bytes = (
-                        downloaded /
-                        elapsed
-                    )
+                    speed_bytes = downloaded / elapsed
 
                     speed_mb = (
-                        speed_bytes /
-                        1024 /
-                        1024
+                        speed_bytes / (1024 * 1024)
+                    )
+
+                    downloaded_mb = (
+                        downloaded / (1024 * 1024)
                     )
 
                     # =========================================
@@ -633,105 +429,70 @@ class MovieDownloader:
 
                     if total_size > 0:
 
-                        percentage = (
-                            downloaded /
-                            total_size
-                        ) * 100
-
                         percentage = min(
-                            percentage,
+                            (downloaded / total_size) * 100,
                             100
                         )
 
                     else:
-
                         percentage = 0
 
                     # =========================================
                     # ETA
                     # =========================================
 
-                    if (
-                        total_size > 0
-                        and speed_bytes > 0
-                    ):
+                    if total_size > 0 and speed_bytes > 0:
 
-                        remaining = (
-                            total_size
-                            - downloaded
+                        remaining = max(
+                            total_size - downloaded,
+                            0
                         )
 
-                        eta_seconds = (
-                            remaining /
-                            speed_bytes
-                        )
+                        eta_seconds = remaining / speed_bytes
 
                     else:
-
                         eta_seconds = 0
 
                     # =========================================
-                    # UPDATE
+                    # UPDATE STATUS
                     # =========================================
 
                     self.update_status(
+                        status,
                         status_data,
                         lock,
 
                         status="downloading",
-
                         running=True,
-
                         completed=False,
-
                         cancelled=False,
 
                         movie_name=self.movie_name,
 
-                        percentage=round(
-                            percentage,
-                            2
-                        ),
+                        percentage=round(percentage, 2),
 
-                        downloaded=round(
-                            downloaded_mb,
-                            2
-                        ),
+                        downloaded=round(downloaded_mb, 2),
 
-                        total=round(
-                            total_mb,
-                            2
-                        ),
+                        total=round(total_mb, 2),
 
-                        speed=round(
-                            speed_mb,
-                            2
-                        ),
+                        speed=round(speed_mb, 2),
 
-                        eta=self.format_time(
-                            eta_seconds
-                        ),
+                        eta=self.format_time(eta_seconds),
 
-                        elapsed=self.format_time(
-                            elapsed
-                        ),
+                        elapsed=self.format_time(elapsed),
 
                         filename=self.filepath,
 
                         error=None,
 
-                        message=(
-                            f"Downloading "
-                            f"{self.movie_name}..."
-                        )
+                        message=f"Downloading {self.movie_name}..."
                     )
 
             # =================================================
-            # CHECK CANCELLED
+            # CHECK CANCELLATION
             # =================================================
 
             with lock:
-
                 cancelled = bool(
                     status_data.get(
                         "cancel_requested",
@@ -741,80 +502,175 @@ class MovieDownloader:
 
             if cancelled:
 
-                print(
-                    "Download cancelled."
-                )
-
-                try:
-
-                    if os.path.exists(
-                        self.filepath
-                    ):
-
-                        os.remove(
-                            self.filepath
-                        )
-
-                except OSError:
-
-                    pass
+                if os.path.exists(self.filepath):
+                    os.remove(self.filepath)
 
                 self.update_status(
+                    status,
                     status_data,
                     lock,
 
                     status="cancelled",
-
                     running=False,
-
                     completed=False,
-
                     cancelled=True,
-
                     cancel_requested=False,
+
+                    percentage=0,
+                    downloaded=0,
+                    speed=0,
+                    eta="00:00",
 
                     error=None,
 
-                    percentage=0,
-
-                    downloaded=0,
-
-                    speed=0,
-
-                    eta="00:00",
-
-                    message=(
-                        f"{self.movie_name} "
-                        "download cancelled"
-                    )
+                    message=f"{self.movie_name} download cancelled"
                 )
 
                 return
 
-        except OSError as e:
+            # =================================================
+            # VERIFY DOWNLOAD
+            # =================================================
 
-            message = (
-                f"File error: {e}"
+            if downloaded <= 0:
+                raise ValueError(
+                    "Download finished with zero bytes received."
+                )
+
+            if total_size > 0 and downloaded != total_size:
+                raise ValueError(
+                    "Downloaded file size does not match "
+                    "the server's Content-Length."
+                )
+
+            # =================================================
+            # FINAL STATISTICS
+            # =================================================
+
+            duration = max(
+                time.time() - start_time,
+                0.001
             )
+
+            final_mb = downloaded / (1024 * 1024)
+
+            average_speed = (
+                downloaded / duration / (1024 * 1024)
+            )
+
+            # =================================================
+            # COMPLETED
+            # =================================================
+
+            self.update_status(
+                status,
+                status_data,
+                lock,
+
+                status="completed",
+                running=False,
+                completed=True,
+                cancelled=False,
+                cancel_requested=False,
+
+                error=None,
+
+                movie_name=self.movie_name,
+
+                percentage=100,
+
+                downloaded=round(final_mb, 2),
+
+                total=round(total_mb, 2),
+
+                speed=round(average_speed, 2),
+
+                eta="00:00",
+
+                elapsed=self.format_time(duration),
+
+                filename=self.filepath,
+
+                message=f"{self.movie_name} download completed"
+            )
+
+            print()
+            print("=" * 60)
+            print("DOWNLOAD FINISHED")
+            print("=" * 60)
+
+            print("Movie:", self.movie_name)
+            print("File:", self.filepath)
+            print("Size:", round(final_mb, 2), "MB")
+            print("Average speed:", round(average_speed, 2), "MB/s")
+
+            print("=" * 60)
+
+        # =====================================================
+        # ERROR HANDLING
+        # =====================================================
+
+        except requests.exceptions.Timeout as e:
+
+            error = f"Connection timed out: {e}"
 
             self.set_error(
                 status_data,
                 lock,
-                message
+                error,
+                status
             )
 
-            raise Exception(message)
+            raise
+
+        except requests.exceptions.ConnectionError as e:
+
+            error = f"Connection error: {e}"
+
+            self.set_error(
+                status_data,
+                lock,
+                error,
+                status
+            )
+
+            raise
+
+        except requests.exceptions.HTTPError as e:
+
+            error = f"HTTP error: {e}"
+
+            self.set_error(
+                status_data,
+                lock,
+                error,
+                status
+            )
+
+            raise
+
+        except (requests.RequestException, OSError, ValueError) as e:
+
+            error = str(e)
+
+            self.set_error(
+                status_data,
+                lock,
+                error,
+                status
+            )
+
+            raise
 
         except Exception as e:
 
-            message = (
-                f"Download failed: {e}"
-            )
+            error = f"Download failed: {e}"
 
             self.set_error(
                 status_data,
                 lock,
-                message
+                error,
+                status
             )
 
             raise
@@ -822,158 +678,4 @@ class MovieDownloader:
         finally:
 
             if response is not None:
-
                 response.close()
-
-        # =====================================================
-        # FINAL TIME
-        # =====================================================
-
-        duration = (
-            time.time()
-            - start_time
-        )
-
-        duration = max(
-            duration,
-            0.001
-        )
-
-        # =====================================================
-        # FINAL SIZE
-        # =====================================================
-
-        final_mb = (
-            downloaded /
-            1024 /
-            1024
-        )
-
-        # =====================================================
-        # AVERAGE SPEED
-        # =====================================================
-
-        average_speed = (
-            downloaded /
-            duration /
-            1024 /
-            1024
-        )
-
-        # =====================================================
-        # VERIFY
-        # =====================================================
-
-        if downloaded <= 0:
-
-            message = (
-                "Download finished with "
-                "0 bytes received."
-            )
-
-            self.set_error(
-                status_data,
-                lock,
-                message
-            )
-
-            raise Exception(message)
-
-        # =====================================================
-        # COMPLETED
-        # =====================================================
-
-        self.update_status(
-            status_data,
-            lock,
-
-            status="completed",
-
-            running=False,
-
-            completed=True,
-
-            cancelled=False,
-
-            cancel_requested=False,
-
-            error=None,
-
-            movie_name=self.movie_name,
-
-            percentage=100,
-
-            downloaded=round(
-                final_mb,
-                2
-            ),
-
-            total=round(
-                total_mb,
-                2
-            ),
-
-            speed=round(
-                average_speed,
-                2
-            ),
-
-            eta="00:00",
-
-            elapsed=self.format_time(
-                duration
-            ),
-
-            filename=self.filepath,
-
-            message=(
-                f"{self.movie_name} "
-                "download completed"
-            )
-        )
-
-        # =====================================================
-        # PRINT
-        # =====================================================
-
-        print()
-        print("=" * 60)
-        print("DOWNLOAD FINISHED")
-        print("=" * 60)
-
-        print(
-            "Movie:",
-            self.movie_name
-        )
-
-        print(
-            "File:",
-            self.filepath
-        )
-
-        print(
-            "Size:",
-            round(
-                final_mb,
-                2
-            ),
-            "MB"
-        )
-
-        print(
-            "Average speed:",
-            round(
-                average_speed,
-                2
-            ),
-            "MB/s"
-        )
-
-        print(
-            "Environment:",
-            "Vercel"
-            if self.is_vercel
-            else "Local"
-        )
-
-        print("=" * 60)
