@@ -13,18 +13,9 @@ class RequestGenerator:
         # MOVIE NAME
         # ----------------------------------------
 
-        self.movie_name = (
-            str(movie_name)
-            .lower()
-            .strip()
-            .replace(" ", "-")
-        )
-
-        self.search_name = (
-            str(movie_name)
-            .lower()
-            .strip()
-        )
+        raw_name = str(movie_name).lower().strip()
+        self.movie_name = re.sub(r"[^a-z0-9]+", "-", raw_name).strip("-")
+        self.search_name = re.sub(r"[^a-z0-9]+", " ", raw_name).strip()
 
         # ----------------------------------------
         # BASE URL
@@ -246,16 +237,16 @@ class RequestGenerator:
 
                     # Normalize
                     title = re.sub(
-                        r"\s+",
+                        r"[^a-z0-9]+",
                         " ",
-                        title
-                    ).strip().lower()
+                        title.lower()
+                    ).strip()
 
                     # ----------------------------------------
                     # MOVIE NAME CHECK
                     # ----------------------------------------
 
-                    if self.search_name not in title:
+                    if not self.search_name or self.search_name not in title:
                         return None
 
                     # ----------------------------------------

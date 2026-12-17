@@ -1,507 +1,406 @@
 /* =====================================================
-   GLOBAL
+   INFOJOY — QUALITY SELECTION (OBSIDIAN GLASS THEME)
    ===================================================== */
 
+:root {
+    --background: #06070c;
+    --surface: #0e121e;
+    --purple: #8b5cf6;
+    --blue: #3b82f6;
+    --cyan: #06d6e0;
+    --emerald: #10b981;
+    --rose: #f87171;
+    --white: #f8fafc;
+    --text: #94a3b8;
+    --border: rgba(255, 255, 255, 0.09);
+    --border-bright: rgba(255, 255, 255, 0.16);
+    --gradient: linear-gradient(120deg, var(--purple), var(--blue), var(--cyan));
+}
+
 * {
+    margin: 0;
+    padding: 0;
     box-sizing: border-box;
 }
 
-html {
-    scroll-behavior: smooth;
-
-    /* Hide scrollbar - Firefox */
-    scrollbar-width: none;
-}
-
-/* Hide scrollbar - Chrome / Edge / Safari */
-html::-webkit-scrollbar {
-    display: none;
-    width: 0;
-    height: 0;
-}
-
-
-/* =====================================================
-   BODY
-   ===================================================== */
-
 body {
-
     min-height: 100vh;
-
+    background: var(--background);
+    color: var(--white);
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     display: flex;
-
-    align-items: center;
-
-    justify-content: center;
-
-    /*
-       Keep scrolling enabled
-       but hide the scrollbar
-    */
+    flex-direction: column;
     overflow-x: hidden;
-    overflow-y: auto;
-
-    /* Hide scrollbar - old Edge / IE */
-    -ms-overflow-style: none;
-
-    font-family: Arial, sans-serif;
-
-    color: white;
-
-    background:
-        radial-gradient(
-            circle at top left,
-            #ffffff 0%,
-            #bcb7b7 15%,
-            #555555 35%,
-            transparent 65%
-        ),
-
-        radial-gradient(
-            circle at bottom right,
-            #000000 0%,
-            #111111 35%,
-            transparent 70%
-        ),
-
-        #181818;
+    -webkit-font-smoothing: antialiased;
 }
 
+a {
+    text-decoration: none;
+    color: inherit;
+}
 
-/* =====================================================
-   CONTAINER
-   ===================================================== */
+button {
+    font: inherit;
+    cursor: pointer;
+}
+
+.gradient-text {
+    background: var(--gradient);
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
+}
+
+/* AMBIENT GLOWS */
+
+.ambient {
+    position: fixed;
+    width: 440px;
+    height: 440px;
+    border-radius: 50%;
+    filter: blur(140px);
+    opacity: 0.15;
+    pointer-events: none;
+    z-index: -1;
+}
+
+.ambient-purple {
+    background: var(--purple);
+    top: -160px;
+    left: -120px;
+}
+
+.ambient-cyan {
+    background: var(--cyan);
+    bottom: -180px;
+    right: -120px;
+}
+
+/* TOP NAV */
+
+.top-nav {
+    width: min(1240px, 92%);
+    height: 76px;
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.logo {
+    display: inline-flex;
+    align-items: center;
+    gap: 11px;
+    font-size: 20px;
+    font-weight: 800;
+}
+
+.logo-icon {
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    border-radius: 10px;
+    background: var(--gradient);
+    color: #fff;
+    box-shadow: 0 8px 24px rgba(139, 92, 246, 0.35);
+}
+
+.logo-icon svg {
+    width: 15px;
+    height: 15px;
+}
+
+.nav-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.nav-link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 16px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border);
+    color: var(--white);
+    font-size: 13px;
+    font-weight: 600;
+    transition: background 0.2s ease, transform 0.2s ease;
+}
+
+.nav-link-btn svg {
+    width: 15px;
+    height: 15px;
+}
+
+.nav-link-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    transform: translateY(-1px);
+}
+
+/* CONTAINER */
 
 .quality-container {
-
-    width: 100%;
-
-    min-height: 100vh;
-
+    flex: 1;
     display: flex;
-
     align-items: center;
-
     justify-content: center;
-
-    padding: 25px;
+    padding: 24px 16px 56px;
 }
-
-
-/* =====================================================
-   FORM
-   ===================================================== */
 
 .quality-form {
-
     width: 100%;
-
-    max-width: 500px;
-
-    padding: 35px;
-
-    border-radius: 18px;
-
-    border: 1px solid
-        rgba(255, 255, 255, 0.15);
-
-    background:
-        rgba(10, 10, 10, 0.72);
-
-    backdrop-filter: blur(18px);
-
-    -webkit-backdrop-filter: blur(18px);
-
-    box-shadow:
-        0 25px 80px
-        rgba(0, 0, 0, 0.65);
+    max-width: 560px;
+    padding: 36px;
+    border-radius: 22px;
+    border: 1px solid var(--border-bright);
+    background: rgba(14, 18, 30, 0.8);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
 }
-
-
-/* =====================================================
-   HEADER
-   ===================================================== */
 
 .quality-header {
-
     text-align: center;
-
-    margin-bottom: 30px;
+    margin-bottom: 28px;
 }
 
-
-.quality-small {
-
-    display: block;
-
-    margin-bottom: 10px;
-
-    font-size: 11px;
-
-    font-weight: 600;
-
-    letter-spacing: 5px;
-
-    opacity: 0.45;
+.quality-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-radius: 50px;
+    background: rgba(6, 214, 224, 0.1);
+    border: 1px solid rgba(6, 214, 224, 0.28);
+    color: var(--cyan);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 1.8px;
+    margin-bottom: 16px;
 }
 
-
-.quality-header h1 {
-
-    margin: 0 0 8px;
-
-    font-size: 28px;
-
-    font-weight: 700;
-
-    letter-spacing: -0.5px;
+.badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--cyan);
 }
 
+.movie-title-heading {
+    font-size: clamp(24px, 4vw, 32px);
+    font-weight: 800;
+    letter-spacing: -0.6px;
+    margin-bottom: 8px;
+    text-transform: capitalize;
+}
 
 .quality-header p {
-
-    margin: 0;
-
-    font-size: 13px;
-
-    color: #888;
+    font-size: 14px;
+    color: var(--text);
 }
 
-
-/* =====================================================
-   QUALITY OPTIONS
-   ===================================================== */
+/* QUALITY OPTIONS */
 
 .quality-options {
-
     display: grid;
-
-    grid-template-columns:
-        repeat(3, 1fr);
-
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
     gap: 12px;
-
     margin-bottom: 22px;
 }
 
-
-/* =====================================================
-   QUALITY BUTTON
-   ===================================================== */
-
 .quality-btn {
-
-    min-height: 65px;
-
-    padding: 12px 8px;
-
-    border-radius: 10px;
-
-    border: 1px solid
-        rgba(255, 255, 255, 0.16);
-
-    background:
-        rgba(255, 255, 255, 0.045);
-
-    color: #aaa;
-
-    font-size: 15px;
-
-    font-weight: 600;
-
-    cursor: pointer;
-
-    transition:
-        background 0.2s ease,
-        color 0.2s ease,
-        border-color 0.2s ease,
-        transform 0.2s ease,
-        box-shadow 0.2s ease;
-
-    outline: none;
+    position: relative;
+    min-height: 70px;
+    padding: 14px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-radius: 13px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.035);
+    color: #cbd5e1;
+    font-size: 14px;
+    font-weight: 700;
+    text-align: left;
+    transition: all 0.22s ease;
 }
 
-
-/* =====================================================
-   QUALITY BUTTON HOVER
-   ===================================================== */
-
-.quality-btn:hover {
-
-    color: white;
-
-    background:
-        rgba(255, 255, 255, 0.10);
-
-    border-color:
-        rgba(255, 255, 255, 0.35);
-
-    transform:
-        translateY(-2px);
+.quality-btn:hover:not(:disabled) {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(139, 92, 246, 0.5);
+    transform: translateY(-2px);
 }
 
-
-/* =====================================================
-   QUALITY BUTTON ACTIVE
-   ===================================================== */
-
-.quality-btn:active {
-
-    transform:
-        translateY(0)
-        scale(0.97);
+.quality-check {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    opacity: 0.45;
+    transition: all 0.2s ease;
 }
 
-
-/* =====================================================
-   SELECTED QUALITY
-   ===================================================== */
+.quality-check svg {
+    width: 12px;
+    height: 12px;
+    opacity: 0;
+}
 
 .quality-btn.active {
-
-    color: #000;
-
-    background: #ffffff;
-
-    border-color: #ffffff;
-
-    box-shadow:
-        0 8px 25px
-        rgba(255, 255, 255, 0.12);
-
-    transform:
-        translateY(-2px);
+    color: #fff;
+    background: linear-gradient(135deg, rgba(139, 92, 246, 0.26), rgba(6, 214, 224, 0.16));
+    border-color: var(--cyan);
+    box-shadow: 0 10px 28px rgba(6, 214, 224, 0.16);
 }
 
+.quality-btn.active .quality-check {
+    background: var(--cyan);
+    border-color: var(--cyan);
+    color: #06070c;
+    opacity: 1;
+}
 
-/* =====================================================
-   SELECTED BOX
-   ===================================================== */
+.quality-btn.active .quality-check svg {
+    opacity: 1;
+}
+
+.quality-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.empty-qualities {
+    padding: 20px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border);
+    text-align: center;
+    color: var(--text);
+    margin-bottom: 20px;
+    font-size: 14px;
+}
+
+.empty-qualities a {
+    display: block;
+    margin-top: 8px;
+    color: var(--cyan);
+    font-weight: 700;
+}
+
+/* SELECTED BOX */
 
 .selected-box {
-
     display: flex;
-
     align-items: center;
-
     justify-content: space-between;
-
-    padding: 15px 17px;
-
+    padding: 15px 18px;
     margin-bottom: 18px;
-
-    border-radius: 9px;
-
-    border: 1px solid
-        rgba(255, 255, 255, 0.12);
-
-    background:
-        rgba(0, 0, 0, 0.35);
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: rgba(6, 7, 12, 0.55);
 }
-
 
 .selected-box span {
-
-    color: #777;
-
+    color: var(--text);
     font-size: 12px;
-
+    font-weight: 700;
     text-transform: uppercase;
-
-    letter-spacing: 0.5px;
+    letter-spacing: 0.8px;
 }
-
 
 .selected-box strong {
-
-    color: white;
-
+    color: #64748b;
     font-size: 14px;
-
-    font-weight: 600;
+    font-weight: 700;
 }
 
+.selected-box strong.has-value {
+    color: var(--cyan);
+}
 
-/* =====================================================
-   CONTINUE BUTTON
-   ===================================================== */
+/* CONTINUE BUTTON */
 
 .select-btn {
-
     width: 100%;
-
-    padding: 15px;
-
+    height: 52px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
     border: none;
-
-    border-radius: 9px;
-
-    background: white;
-
-    color: black;
-
-    font-size: 14px;
-
+    border-radius: 12px;
+    background: var(--gradient);
+    color: #fff;
+    font-size: 15px;
     font-weight: 700;
-
-    letter-spacing: 0.5px;
-
-    cursor: pointer;
-
-    transition:
-        background 0.2s ease,
-        transform 0.2s ease,
-        box-shadow 0.2s ease;
+    transition: transform 0.22s ease, box-shadow 0.22s ease, opacity 0.22s ease;
 }
 
-
-/* =====================================================
-   CONTINUE BUTTON HOVER
-   ===================================================== */
-
-.select-btn:hover {
-
-    background: #e5e5e5;
-
-    transform:
-        translateY(-2px);
-
-    box-shadow:
-        0 8px 25px
-        rgba(255, 255, 255, 0.12);
+.select-btn svg {
+    width: 18px;
+    height: 18px;
 }
 
-
-/* =====================================================
-   CONTINUE BUTTON ACTIVE
-   ===================================================== */
-
-.select-btn:active {
-
-    transform:
-        scale(0.98);
+.select-btn:hover:not(:disabled) {
+    transform: translateY(-2px);
+    box-shadow: 0 12px 32px rgba(59, 130, 246, 0.35);
 }
-
-
-/* =====================================================
-   CONTINUE BUTTON DISABLED
-   ===================================================== */
 
 .select-btn:disabled {
-
-    opacity: 0.45;
-
+    opacity: 0.65;
     cursor: not-allowed;
-
-    transform: none;
-
-    box-shadow: none;
 }
-
-
-/* =====================================================
-   MESSAGE
-   ===================================================== */
 
 .message {
-
-    min-height: 20px;
-
-    margin-top: 15px;
-
+    min-height: 22px;
+    margin-top: 16px;
     text-align: center;
-
-    color: #999;
-
-    font-size: 12px;
+    font-size: 13px;
+    color: var(--text);
 }
 
+.message.info {
+    color: var(--cyan);
+}
 
-/* =====================================================
-   MOBILE
-   ===================================================== */
+.message.success {
+    color: var(--emerald);
+}
 
-@media (max-width: 600px) {
+.message.error {
+    color: var(--rose);
+}
 
-    .quality-container {
+.loading-spinner {
+    width: 17px;
+    height: 17px;
+    border: 2px solid rgba(255, 255, 255, 0.35);
+    border-top-color: #fff;
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+}
 
-        padding: 18px;
-    }
-
-
-    .quality-form {
-
-        padding: 25px 20px;
-
-        border-radius: 15px;
-    }
-
-
-    .quality-header h1 {
-
-        font-size: 24px;
-    }
-
-
-    .quality-options {
-
-        gap: 8px;
-    }
-
-
-    .quality-btn {
-
-        min-height: 58px;
-
-        font-size: 13px;
+@keyframes spin {
+    to {
+        transform: rotate(360deg);
     }
 }
 
-
-/* =====================================================
-   VERY SMALL SCREEN
-   ===================================================== */
-
-@media (max-width: 380px) {
-
-    .quality-container {
-
-        padding: 12px;
-    }
-
-
+@media (max-width: 540px) {
     .quality-form {
-
-        padding: 22px 16px;
+        padding: 26px 20px;
     }
-
 
     .quality-options {
-
-        gap: 6px;
-    }
-
-
-    .quality-btn {
-
-        min-height: 55px;
-
-        font-size: 12px;
-
-        padding: 10px 5px;
-    }
-
-
-    .selected-box {
-
-        padding:
-            13px 14px;
-    }
-
-
-    .select-btn {
-
-        padding: 14px;
+        grid-template-columns: 1fr;
     }
 }

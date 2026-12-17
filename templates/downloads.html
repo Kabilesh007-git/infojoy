@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>INFOJOY — My Downloads</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+    <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/downloads.css') }}?v=50">
+</head>
+
+<body>
+    <div class="ambient ambient-purple" aria-hidden="true"></div>
+    <div class="ambient ambient-cyan" aria-hidden="true"></div>
+
+    <header class="navbar">
+        <a href="/" class="logo">
+            <span class="logo-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                </svg>
+            </span>
+            <span>INFO<span class="gradient-text">JOY</span></span>
+        </a>
+
+        <a href="/" class="back-btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m12 19-7-7 7-7"></path>
+                <path d="M19 12H5"></path>
+            </svg>
+            <span>Back to Home</span>
+        </a>
+    </header>
+
+    <main class="downloads-page">
+        <div class="page-header">
+            <div>
+                <span class="section-label">LIBRARY &amp; TRANSFERS</span>
+                <h1>My <span class="gradient-text">Downloads</span></h1>
+                <p class="folder-path">Saved folder: <code>{{ folder }}</code></p>
+            </div>
+        </div>
+
+        {% if active_status and active_status.running %}
+        <section class="active-transfer" id="activeTransfer">
+            <div class="transfer-top">
+                <div>
+                    <span class="live-badge">
+                        <span class="pulse-dot"></span>
+                        DOWNLOADING NOW
+                    </span>
+                    <h2 id="activeName">{{ active_status.movie_name or 'Active Download' }}</h2>
+                </div>
+                <strong id="activePercent">{{ "%.2f"|format(active_status.percentage or 0) }}%</strong>
+            </div>
+
+            <div class="progress-track">
+                <div class="progress-bar" id="activeBar" style="width: {{ active_status.percentage or 0 }}%;"></div>
+            </div>
+
+            <div class="transfer-meta">
+                <span id="activeSpeed">{{ "%.2f"|format(active_status.speed or 0) }} MB/s</span>
+                <span id="activeEta">ETA: {{ active_status.eta or '00:00' }}</span>
+                <a href="/movie_details" class="view-transfer-link">Open Progress View →</a>
+            </div>
+        </section>
+        {% endif %}
+
+        <section class="files-card">
+            <div class="files-card-header">
+                <h2>Downloaded Files (<span id="fileCount">{{ files|length }}</span>)</h2>
+            </div>
+
+            {% if files %}
+            <div class="files-list" id="filesList">
+                {% for file in files %}
+                <div class="file-row" data-filename="{{ file.name }}">
+                    <div class="file-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="2" y="2" width="20" height="20" rx="2.18"></rect>
+                            <line x1="7" y1="2" x2="7" y2="22"></line>
+                            <line x1="17" y1="2" x2="17" y2="22"></line>
+                            <line x1="2" y1="12" x2="22" y2="12"></line>
+                        </svg>
+                    </div>
+
+                    <div class="file-meta">
+                        <h3>{{ file.name }}</h3>
+                        <p>{{ file.size_display }} • {{ file.modified }}</p>
+                    </div>
+
+                    <div class="file-actions">
+                        <a href="/download_file/{{ file.name | urlencode }}" class="action-download">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                <polyline points="7 10 12 15 17 10"></polyline>
+                                <line x1="12" y1="15" x2="12" y2="3"></line>
+                            </svg>
+                            <span>Save</span>
+                        </a>
+
+                        <button type="button" class="action-delete" onclick="deleteFile('{{ file.name | e }}', this)">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <polyline points="3 6 5 6 21 6"></polyline>
+                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                            </svg>
+                            <span>Delete</span>
+                        </button>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            {% endif %}
+
+            <div class="empty-state" id="emptyState" {% if files %}style="display:none;"{% endif %}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="7 10 12 15 17 10"></polyline>
+                    <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <h3>No downloads yet</h3>
+                <p>Search for a movie on the home page and start a turbo download to see it here.</p>
+                <a href="/" class="primary-btn">Search Movies →</a>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        async function deleteFile(filename, btn) {
+            btn.disabled = true;
+            try {
+                const response = await fetch("/delete_file", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ filename })
+                });
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || "Delete failed");
+                }
+                const row = btn.closest(".file-row");
+                if (row) row.remove();
+
+                const remaining = document.querySelectorAll(".file-row").length;
+                document.getElementById("fileCount").textContent = remaining;
+                if (remaining === 0) {
+                    document.getElementById("emptyState").style.display = "flex";
+                }
+            } catch (error) {
+                alert(error.message);
+                btn.disabled = false;
+            }
+        }
+
+        {% if active_status and active_status.running %}
+        async function pollActive() {
+            try {
+                const res = await fetch("/download_status", { cache: "no-store" });
+                const data = await res.json();
+                const pct = Math.max(0, Math.min(100, Number(data.percentage) || 0));
+                document.getElementById("activePercent").textContent = pct.toFixed(2) + "%";
+                document.getElementById("activeBar").style.width = pct + "%";
+                document.getElementById("activeSpeed").textContent = (Number(data.speed) || 0).toFixed(2) + " MB/s";
+                document.getElementById("activeEta").textContent = "ETA: " + (data.eta || "00:00");
+                if (data.running) {
+                    setTimeout(pollActive, 600);
+                } else {
+                    window.location.reload();
+                }
+            } catch (e) {
+                setTimeout(pollActive, 1500);
+            }
+        }
+        setTimeout(pollActive, 600);
+        {% endif %}
+    </script>
+</body>
+</html>

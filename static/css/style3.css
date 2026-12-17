@@ -1,6 +1,23 @@
 /* =========================================================
-   GLOBAL
-========================================================= */
+   INFOJOY — MOVIE DETAILS & TURBO DOWNLOAD COMMAND CENTER
+   ========================================================= */
+
+:root {
+    --background: #06070c;
+    --surface: rgba(14, 18, 30, 0.78);
+    --surface-card: rgba(255, 255, 255, 0.045);
+    --purple: #8b5cf6;
+    --blue: #3b82f6;
+    --cyan: #06d6e0;
+    --gold: #f5c451;
+    --emerald: #10b981;
+    --rose: #ef4444;
+    --white: #f8fafc;
+    --text: #94a3b8;
+    --border: rgba(255, 255, 255, 0.09);
+    --border-bright: rgba(255, 255, 255, 0.16);
+    --gradient: linear-gradient(120deg, var(--purple), var(--blue), var(--cyan));
+}
 
 * {
     margin: 0;
@@ -13,814 +30,697 @@ html {
 }
 
 body {
-    font-family: Arial, Helvetica, sans-serif;
-
-    background: #080808;
-
-    color: white;
-
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--background);
+    color: var(--white);
     min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
 }
 
-
-/* =========================================================
-   MAIN PAGE
-========================================================= */
-
-.movie-page {
-
-    position: relative;
-
-    min-height: 100vh;
-
-    width: 100%;
-
-    overflow: hidden;
-
+a {
+    text-decoration: none;
+    color: inherit;
 }
 
+button {
+    font: inherit;
+    cursor: pointer;
+}
+
+.gradient-text {
+    background: var(--gradient);
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
+}
 
 /* =========================================================
    BACKGROUND
-========================================================= */
+   ========================================================= */
+
+.movie-page {
+    position: relative;
+    min-height: 100vh;
+    width: 100%;
+    overflow-x: hidden;
+}
 
 .background {
-
     position: fixed;
-
     inset: 0;
-
     background-size: cover;
-
-    background-position: center 25%;
-
+    background-position: center 22%;
     background-repeat: no-repeat;
-
-    transform: scale(1.04);
-
+    transform: scale(1.03);
     z-index: 0;
-
-    filter: blur(1px);
-
+    filter: blur(0.5px) saturate(1.08);
 }
-
-
-/* =========================================================
-   BACKGROUND OVERLAY
-========================================================= */
 
 .background-overlay {
-
     position: fixed;
-
     inset: 0;
-
     z-index: 1;
-
     background:
-
         linear-gradient(
             90deg,
-            rgba(0, 0, 0, 0.88),
-            rgba(0, 0, 0, 0.58),
-            rgba(0, 0, 0, 0.35)
+            rgba(6, 7, 12, 0.96) 0%,
+            rgba(6, 7, 12, 0.84) 45%,
+            rgba(6, 7, 12, 0.52) 100%
         ),
-
         linear-gradient(
             0deg,
-            #050505 0%,
-            transparent 85%
+            #06070c 0%,
+            rgba(6, 7, 12, 0.4) 55%,
+            rgba(6, 7, 12, 0.72) 100%
         );
-
 }
-
 
 /* =========================================================
    NAVBAR
-========================================================= */
+   ========================================================= */
 
 .navbar {
-
     position: relative;
-
     z-index: 5;
-
-    width: 100%;
-
-    height: 75px;
-
+    width: min(1320px, 92%);
+    height: 76px;
+    margin: 0 auto;
     display: flex;
-
     align-items: center;
-
     justify-content: space-between;
-
-    padding: 0 5%;
-
 }
-
 
 .logo {
-
-    color: #a855f7;
-
-    font-size: 25px;
-
+    display: inline-flex;
+    align-items: center;
+    gap: 11px;
+    font-size: 20px;
     font-weight: 800;
-
-    letter-spacing: 1px;
-
-    text-decoration: none;
-
-    transition: 0.3s;
-
 }
 
-.logo:hover {
-
-    color: #d8b4fe;
-
+.logo-icon {
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    border-radius: 10px;
+    background: var(--gradient);
+    color: #fff;
+    box-shadow: 0 8px 24px rgba(139, 92, 246, 0.35);
 }
 
+.logo-icon svg {
+    width: 15px;
+    height: 15px;
+}
+
+.nav-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
 
 .home-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--white);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border-bright);
+    padding: 9px 16px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    backdrop-filter: blur(12px);
+    transition: background 0.25s ease, transform 0.25s ease;
+}
 
-    text-decoration: none;
-
-    color: white;
-
-    background: rgba(255,255,255,0.08);
-
-    border: 1px solid rgba(255,255,255,0.15);
-
-    padding: 12px 22px;
-
-    border-radius: 9px;
-
-    transition: 0.3s;
-
+.home-btn svg {
+    width: 15px;
+    height: 15px;
 }
 
 .home-btn:hover {
-
-    background: rgba(255,255,255,0.18);
-
-    transform: translateY(-2px);
-
+    background: rgba(255, 255, 255, 0.14);
+    transform: translateY(-1px);
 }
-
 
 /* =========================================================
    CONTENT
-========================================================= */
+   ========================================================= */
 
 .content {
-
     position: relative;
-
     z-index: 3;
-
-    width: 100%;
-
-    max-width: 1500px;
-
-    min-height: calc(100vh - 75px);
-
+    width: min(1320px, 92%);
+    min-height: calc(100vh - 76px);
     margin: auto;
-
-    padding: 55px 6%;
-
+    padding: 36px 0 68px;
     display: grid;
-
-    grid-template-columns: 350px minmax(0, 1fr);
-
-    align-items: center;
-
-    gap: 50px;
-
+    grid-template-columns: 340px minmax(0, 1fr);
+    align-items: start;
+    gap: 48px;
 }
-
 
 /* =========================================================
    POSTER
-========================================================= */
+   ========================================================= */
 
 .poster-section {
-
+    position: sticky;
+    top: 28px;
     display: flex;
-
     justify-content: center;
-
-    align-items: center;
-
 }
-
 
 .poster {
-
     display: block;
-
     width: 100%;
-
-    max-width: 350px;
-
+    max-width: 340px;
     aspect-ratio: 2 / 3;
-
     object-fit: cover;
-
-    border-radius: 12px;
-
-    border: 1px solid rgba(255,255,255,0.15);
-
-    box-shadow:
-
-        0 20px 60px rgba(0,0,0,0.7),
-
-        0 0 30px rgba(0,0,0,0.3);
-
-    transition: 0.4s;
-
+    border-radius: 18px;
+    border: 1px solid var(--border-bright);
+    box-shadow: 0 28px 70px rgba(0, 0, 0, 0.78);
+    transition: transform 0.35s ease;
 }
-
 
 .poster:hover {
-
-    transform: scale(1.025);
-
+    transform: scale(1.02);
 }
-
 
 .poster-placeholder {
-
-    width: 300px;
-
-    height: 450px;
-
+    width: 100%;
+    max-width: 340px;
+    aspect-ratio: 2 / 3;
     display: flex;
-
+    flex-direction: column;
+    gap: 12px;
     justify-content: center;
-
     align-items: center;
-
-    border-radius: 12px;
-
-    background: #191919;
-
-    color: #888;
-
+    border-radius: 18px;
+    background: rgba(14, 18, 30, 0.85);
+    border: 1px solid var(--border-bright);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
 }
 
+.poster-placeholder svg {
+    width: 40px;
+    height: 40px;
+    opacity: 0.5;
+}
 
 /* =========================================================
    MOVIE INFORMATION
-========================================================= */
+   ========================================================= */
 
 .movie-information {
-
     width: 100%;
-
-    max-width: 850px;
-
+    max-width: 860px;
 }
-
 
 .title-section {
-
-    margin-bottom: 20px;
-
+    margin-bottom: 22px;
 }
 
+.badge-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 12px;
+}
 
 .movie-label {
-
-    font-size: 12px;
-
-    letter-spacing: 3px;
-
-    color: #c084fc;
-
-    font-weight: 700;
-
+    font-size: 11px;
+    letter-spacing: 2.5px;
+    color: var(--cyan);
+    font-weight: 800;
 }
 
+.quality-pill {
+    padding: 4px 11px;
+    border-radius: 50px;
+    background: rgba(139, 92, 246, 0.2);
+    border: 1px solid rgba(139, 92, 246, 0.45);
+    color: #ddd6fe;
+    font-size: 11px;
+    font-weight: 700;
+}
 
 .title-section h1 {
-
-    font-size: clamp(32px, 4vw, 55px);
-
-    line-height: 1.15;
-
-    margin: 12px 0;
-
+    font-size: clamp(32px, 4.2vw, 54px);
+    line-height: 1.1;
     font-weight: 800;
-
+    letter-spacing: -1.4px;
     overflow-wrap: anywhere;
-
 }
 
-
-.release {
-
-    color: #c4c4c4;
-
-    font-size: 14px;
-
-    margin-top: 12px;
-
-}
-
-
-/* =========================================================
-   RATING
-========================================================= */
-
-.rating {
-
+.meta-strip {
     display: flex;
-
     align-items: center;
-
-    gap: 15px;
-
-    margin: 20px 0;
-
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 14px;
+    color: var(--text);
+    font-size: 14px;
 }
 
+.rating-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--white);
+}
 
 .stars {
-
-    color: #facc15;
-
-    font-size: 22px;
-
-    letter-spacing: 3px;
-
+    color: var(--gold);
+    font-size: 16px;
 }
-
-
-.rating strong {
-
-    font-size: 14px;
-
-}
-
 
 /* =========================================================
    OVERVIEW
-========================================================= */
+   ========================================================= */
 
 .overview {
-
-    margin: 25px 0;
-
+    margin: 22px 0;
+    padding: 18px 20px;
+    border-radius: 14px;
+    background: var(--surface-card);
+    border: 1px solid var(--border);
+    backdrop-filter: blur(12px);
 }
-
 
 .overview h2 {
-
-    font-size: 21px;
-
-    margin-bottom: 10px;
-
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 1.4px;
+    color: var(--text);
+    margin-bottom: 8px;
 }
-
 
 .overview p {
-
-    color: #d0d0d0;
-
-    line-height: 1.6;
-
+    color: #e2e8f0;
+    line-height: 1.65;
     font-size: 15px;
-
 }
-
 
 /* =========================================================
    DETAILS GRID
-========================================================= */
+   ========================================================= */
 
 .details-grid {
-
     display: grid;
-
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
-
-    margin-top: 25px;
-
+    margin-top: 18px;
 }
-
 
 .detail-card {
-
-    min-height: 75px;
-
-    padding: 15px;
-
+    min-height: 76px;
+    padding: 14px 15px;
     display: flex;
-
     flex-direction: column;
-
     justify-content: center;
-
-    gap: 8px;
-
-    background: rgba(255,255,255,0.055);
-
-    border: 1px solid rgba(255,255,255,0.10);
-
-    border-radius: 10px;
-
+    gap: 6px;
+    background: var(--surface-card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
     backdrop-filter: blur(12px);
-
-    transition: 0.3s;
-
+    transition: border-color 0.25s ease, transform 0.25s ease;
 }
-
 
 .detail-card:hover {
-
-    background: rgba(255,255,255,0.11);
-
-    border-color: rgba(168,85,247,0.5);
-
+    border-color: rgba(139, 92, 246, 0.45);
     transform: translateY(-2px);
-
 }
-
 
 .detail-card span {
-
-    color: #c0c0c0;
-
-    font-size: 13px;
-
+    color: var(--text);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    font-weight: 700;
 }
-
 
 .detail-card strong {
-
-    color: white;
-
+    color: var(--white);
     font-size: 14px;
-
+    font-weight: 600;
     overflow-wrap: anywhere;
-
 }
 
-
 /* =========================================================
-   DOWNLOAD SECTION
-========================================================= */
+   DOWNLOAD COMMAND CENTER
+   ========================================================= */
 
 .download-section {
-
-    margin-top: 25px;
-
-    padding: 22px;
-
-    background: rgba(0,0,0,0.45);
-
-    border: 1px solid rgba(255,255,255,0.13);
-
-    border-radius: 12px;
-
-    backdrop-filter: blur(15px);
-
+    margin-top: 24px;
+    padding: 26px;
+    background: var(--surface);
+    border: 1px solid var(--border-bright);
+    border-radius: 20px;
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
 }
-
 
 .download-header {
-
     display: flex;
-
     justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    margin-bottom: 18px;
+}
 
+.status-pill {
+    display: inline-flex;
     align-items: center;
-
-    margin-bottom: 20px;
-
+    gap: 7px;
+    padding: 5px 11px;
+    border-radius: 50px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid var(--border-bright);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+    color: #cbd5e1;
+    margin-bottom: 10px;
 }
 
-
-.section-label {
-
-    font-size: 11px;
-
-    color: #c084fc;
-
-    letter-spacing: 2px;
-
+.status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #94a3b8;
 }
 
+.status-pill.status-downloading,
+.status-pill.status-connecting,
+.status-pill.status-starting {
+    background: rgba(6, 214, 224, 0.14);
+    border-color: rgba(6, 214, 224, 0.4);
+    color: var(--cyan);
+}
+
+.status-pill.status-downloading .status-dot,
+.status-pill.status-connecting .status-dot,
+.status-pill.status-starting .status-dot {
+    background: var(--cyan);
+    box-shadow: 0 0 10px var(--cyan);
+    animation: pulse 1.2s ease-in-out infinite;
+}
+
+.status-pill.status-completed {
+    background: rgba(16, 185, 129, 0.15);
+    border-color: rgba(16, 185, 129, 0.4);
+    color: #34d399;
+}
+
+.status-pill.status-completed .status-dot {
+    background: #34d399;
+}
+
+.status-pill.status-error {
+    background: rgba(239, 68, 68, 0.15);
+    border-color: rgba(239, 68, 68, 0.4);
+    color: #fca5a5;
+}
+
+.status-pill.status-error .status-dot {
+    background: var(--rose);
+}
+
+@keyframes pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(1.3); }
+}
 
 .download-header h2 {
-
-    font-size: 19px;
-
-    margin-top: 8px;
-
+    font-size: 20px;
+    font-weight: 700;
+    margin-bottom: 4px;
 }
 
+.mode-text {
+    font-size: 13px;
+    color: var(--text);
+}
+
+.percentage-box {
+    flex-shrink: 0;
+}
 
 #downloadPercentage {
-
-    font-size: 20px;
-
+    font-family: "JetBrains Mono", monospace;
+    font-size: 26px;
     font-weight: 700;
-
+    font-variant-numeric: tabular-nums;
+    background: var(--gradient);
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
 }
 
-
-/* =========================================================
-   PROGRESS BAR
-========================================================= */
+/* PROGRESS BAR */
 
 .progress-track {
-
     width: 100%;
-
-    height: 8px;
-
-    background: rgba(255,255,255,0.12);
-
+    height: 10px;
+    background: rgba(255, 255, 255, 0.08);
     border-radius: 20px;
-
     overflow: hidden;
-
+    border: 1px solid rgba(255, 255, 255, 0.06);
 }
-
 
 .progress-bar {
-
     width: 0%;
-
     height: 100%;
-
-    background: linear-gradient(
-        90deg,
-        #9333ea,
-        #c084fc
-    );
-
+    background: var(--gradient);
+    background-size: 200% 100%;
     border-radius: 20px;
-
-    transition: width 0.3s ease;
-
+    box-shadow: 0 0 18px rgba(6, 214, 224, 0.45);
+    transition: width 0.25s ease;
 }
 
-
-/* =========================================================
-   DOWNLOAD STATS
-========================================================= */
+/* TELEMETRY STATS */
 
 .download-stats {
-
     display: grid;
-
-    grid-template-columns: repeat(4, 1fr);
-
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
-
-    margin-top: 20px;
-
+    margin-top: 18px;
 }
 
-
-.download-stats div {
-
+.stat-item {
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: rgba(6, 7, 12, 0.5);
+    border: 1px solid var(--border);
     display: flex;
-
     flex-direction: column;
-
-    gap: 7px;
-
+    gap: 5px;
 }
 
-
-.download-stats span {
-
-    color: #aaa;
-
-    font-size: 12px;
-
+.stat-item span {
+    color: var(--text);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.7px;
+    font-weight: 700;
 }
 
-
-.download-stats strong {
-
+.stat-item strong {
+    font-family: "JetBrains Mono", monospace;
     font-size: 13px;
-
+    font-variant-numeric: tabular-nums;
+    color: var(--white);
 }
 
+/* FEEDBACK BANNER */
 
-/* =========================================================
-   BUTTONS
-========================================================= */
+.download-feedback {
+    margin-top: 16px;
+    padding: 12px 15px;
+    border-radius: 11px;
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.download-feedback.success {
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    color: #6ee7b7;
+}
+
+.download-feedback.error {
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: #fca5a5;
+}
+
+.download-feedback.info {
+    background: rgba(59, 130, 246, 0.12);
+    border: 1px solid rgba(59, 130, 246, 0.32);
+    color: #bfdbfe;
+}
+
+/* BUTTONS */
 
 .download-buttons {
-
     display: flex;
-
+    flex-wrap: wrap;
     gap: 12px;
-
-    margin-top: 22px;
-
+    margin-top: 20px;
 }
-
 
 .download-btn,
-.cancel-btn {
-
+.cancel-btn,
+.save-btn,
+.direct-link-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
     padding: 13px 22px;
-
-    border: none;
-
-    border-radius: 8px;
-
-    cursor: pointer;
-
+    border-radius: 11px;
+    font-size: 14px;
     font-weight: 700;
-
-    transition: 0.3s;
-
+    transition: transform 0.22s ease, box-shadow 0.22s ease, background 0.22s ease, opacity 0.22s ease;
 }
 
+.download-btn svg,
+.cancel-btn svg,
+.save-btn svg,
+.direct-link-btn svg {
+    width: 16px;
+    height: 16px;
+}
 
 .download-btn {
-
-    background: linear-gradient(
-        135deg,
-        #9333ea,
-        #6d28d9
-    );
-
-    color: white;
-
+    border: none;
+    background: var(--gradient);
+    color: #fff;
 }
 
-
-.download-btn:hover {
-
+.download-btn:hover:not(:disabled) {
     transform: translateY(-2px);
-
-    box-shadow: 0 5px 20px rgba(147,51,234,0.3);
-
+    box-shadow: 0 12px 30px rgba(59, 130, 246, 0.35);
 }
-
 
 .download-btn:disabled {
-
-    opacity: 0.6;
-
+    opacity: 0.72;
     cursor: not-allowed;
-
-    transform: none;
-
 }
-
 
 .cancel-btn {
-
-    background: rgba(255,255,255,0.1);
-
-    border: 1px solid rgba(255,255,255,0.2);
-
-    color: white;
-
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: #fca5a5;
 }
 
-
-.cancel-btn:hover {
-
-    background: rgba(255,255,255,0.2);
-
+.cancel-btn:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.24);
 }
-
 
 .cancel-btn:disabled {
-
-    opacity: 0.5;
-
+    opacity: 0.55;
     cursor: not-allowed;
-
 }
 
+.save-btn {
+    background: linear-gradient(135deg, #10b981, #059669);
+    color: #fff;
+    border: none;
+}
+
+.save-btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 26px rgba(16, 185, 129, 0.35);
+}
+
+.direct-link-btn {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border-bright);
+    color: var(--white);
+}
+
+.direct-link-btn:hover {
+    background: rgba(255, 255, 255, 0.13);
+    transform: translateY(-2px);
+}
+
+.loading-spinner {
+    width: 16px;
+    height: 16px;
+    border: 2px solid rgba(255, 255, 255, 0.35);
+    border-top-color: #fff;
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+    to { transform: rotate(360deg); }
+}
 
 /* =========================================================
    RESPONSIVE
-========================================================= */
+   ========================================================= */
 
-@media (max-width: 1000px) {
-
+@media (max-width: 1050px) {
     .content {
-
-        grid-template-columns: 280px minmax(0, 1fr);
-
-        gap: 30px;
-
-        padding: 40px 4%;
-
-    }
-
-    .poster {
-
-        max-width: 280px;
-
-    }
-
-}
-
-
-@media (max-width: 750px) {
-
-    .content {
-
-        grid-template-columns: 1fr;
-
-        padding: 30px 6%;
-
-        gap: 35px;
-
-    }
-
-    .poster {
-
-        max-width: 260px;
-
-    }
-
-    .movie-information {
-
-        max-width: 100%;
-
-    }
-
-    .title-section h1 {
-
-        font-size: 35px;
-
-    }
-
-}
-
-
-@media (max-width: 480px) {
-
-    .navbar {
-
-        padding: 0 5%;
-
-        height: 65px;
-
-    }
-
-    .logo {
-
-        font-size: 21px;
-
-    }
-
-    .home-btn {
-
-        padding: 10px 15px;
-
-        font-size: 13px;
-
-    }
-
-    .content {
-
-        padding: 25px 5%;
-
+        grid-template-columns: 270px minmax(0, 1fr);
+        gap: 32px;
     }
 
     .details-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
 
+@media (max-width: 780px) {
+    .content {
         grid-template-columns: 1fr;
+        gap: 28px;
+        padding: 24px 0 56px;
+    }
 
+    .poster-section {
+        position: static;
+    }
+
+    .poster,
+    .poster-placeholder {
+        max-width: 240px;
     }
 
     .download-stats {
-
-        grid-template-columns: repeat(2, 1fr);
-
-        gap: 18px;
-
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+}
 
+@media (max-width: 500px) {
     .download-section {
-
-        padding: 16px;
-
+        padding: 20px 16px;
     }
 
-    .title-section h1 {
-
-        font-size: 30px;
-
+    .download-header {
+        flex-direction: column;
+        align-items: flex-start;
     }
 
+    .download-buttons {
+        flex-direction: column;
+    }
+
+    .download-btn,
+    .cancel-btn,
+    .save-btn,
+    .direct-link-btn {
+        width: 100%;
+    }
 }

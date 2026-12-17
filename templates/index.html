@@ -4,34 +4,33 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>INFOJOY — Infinity of Joy</title>
+    <meta name="description" content="Discover movies, explore cinematic details, and download in your preferred quality with INFOJOY.">
 
-    <title>INFOJOY - Infinity of Joy</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
-    <meta name="description"
-        content="Discover movies, explore movie details and choose your preferred quality with INFOJOY.">
-
-    <link rel="icon"
-        href="{{ url_for('static', filename='images/favicon.svg') }}">
-
-    <link rel="stylesheet"
-        href="{{ url_for('static', filename='css/style.css') }}?v=40">
+    <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=50">
 </head>
 
 <body>
 
-    <!-- Background -->
-    <div class="ambient ambient-purple"></div>
-    <div class="ambient ambient-blue"></div>
-
+    <!-- Ambient Atmospheric Glows -->
+    <div class="ambient ambient-purple" aria-hidden="true"></div>
+    <div class="ambient ambient-blue" aria-hidden="true"></div>
+    <div class="ambient ambient-cyan" aria-hidden="true"></div>
 
     <!-- HEADER -->
-
     <header class="header">
-
-        <nav class="navbar">
-
+        <nav class="navbar" aria-label="Main navigation">
             <a href="/" class="logo">
-                <span class="logo-icon">I</span>
+                <span class="logo-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                    </svg>
+                </span>
                 <span>INFO<span class="gradient-text">JOY</span></span>
             </a>
 
@@ -40,785 +39,516 @@
                 <a href="#trending">Trending</a>
                 <a href="#categories">Categories</a>
                 <a href="#about">About</a>
+                <a href="/downloads" class="nav-pill">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                        <polyline points="7 10 12 15 17 10"></polyline>
+                        <line x1="12" y1="15" x2="12" y2="3"></line>
+                    </svg>
+                    Downloads
+                </a>
             </div>
 
-            <button class="menu-button" id="menuButton"
-                aria-label="Open menu">
+            <button type="button" class="menu-button" id="menuButton" aria-label="Open menu" aria-expanded="false" aria-controls="sideMenu">
                 <span></span>
                 <span></span>
                 <span></span>
             </button>
-
         </nav>
-
     </header>
 
-
     <!-- SIDE MENU -->
+    <div class="menu-overlay" id="menuOverlay" aria-hidden="true"></div>
 
-    <div class="menu-overlay" id="menuOverlay"></div>
-
-    <aside class="side-menu" id="sideMenu">
-
+    <aside class="side-menu" id="sideMenu" aria-label="Mobile navigation">
         <div class="menu-heading">
-
             <a href="/" class="logo">
-                <span class="logo-icon">I</span>
+                <span class="logo-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                    </svg>
+                </span>
                 <span>INFO<span class="gradient-text">JOY</span></span>
             </a>
-
-            <button id="closeMenu" class="close-menu"
-                aria-label="Close menu">&times;</button>
-
+            <button type="button" id="closeMenu" class="close-menu" aria-label="Close menu">&times;</button>
         </div>
 
         <div class="side-links">
-
-            <a href="/">⌂ <span>Home</span></a>
-            <a href="#trending">✦ <span>Trending Movies</span></a>
-            <a href="#categories">▦ <span>Categories</span></a>
-            <a href="#about">ⓘ <span>About</span></a>
-            <a href="/downloads">↓ <span>Downloads</span></a>
-
+            <a href="/">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+                <span>Home</span>
+            </a>
+            <a href="#trending">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                <span>Trending Movies</span>
+            </a>
+            <a href="#categories">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
+                <span>Categories</span>
+            </a>
+            <a href="#about">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg>
+                <span>About</span>
+            </a>
+            <a href="/downloads">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                <span>My Downloads</span>
+            </a>
         </div>
 
         <div class="side-footer">
             <p>INFOJOY</p>
-            <span>Infinity of Joy.</span>
+            <span>Infinity of Joy • Cinema Platform</span>
         </div>
-
     </aside>
 
-
     <main>
-
-
         <!-- HERO SECTION -->
-
         <section class="hero">
-
-            <div class="hero-backdrop"></div>
-
-            <div class="hero-overlay"></div>
+            <div class="hero-backdrop" aria-hidden="true"></div>
+            <div class="hero-overlay" aria-hidden="true"></div>
 
             <div class="hero-content">
-
                 <div class="hero-badge">
-                    <span class="live-dot"></span>
-                    YOUR MOVIE DESTINATION
+                    <span class="live-dot" aria-hidden="true"></span>
+                    ULTRA-FAST MULTI-STREAM ENGINE
                 </div>
 
-                <span class="hero-subtitle">
-                    DISCOVER SOMETHING EXTRAORDINARY
-                </span>
+                <span class="hero-subtitle">DISCOVER SOMETHING EXTRAORDINARY</span>
 
                 <h1>
                     Your Next
-                    <span class="gradient-text">Movie</span>
-                    Adventure.
+                    <span class="gradient-text">Cinema</span>
+                    Experience.
                 </h1>
 
                 <p class="hero-description">
-                    Explore movies, discover cinematic experiences
-                    and find your next favourite story.
+                    Search any movie, explore rich metadata and posters, choose your preferred resolution,
+                    and download at accelerated multi-connection speeds.
                 </p>
 
-
                 <!-- SEARCH FORM -->
-
-                <form action="/downdload"
-                    method="POST"
-                    class="search-form"
-                    id="movieForm">
-
+                <form action="/downdload" method="POST" class="search-form" id="movieForm">
                     <div class="search-box">
-
-                        <svg viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2">
-
+                        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <circle cx="11" cy="11" r="7"></circle>
                             <path d="m20 20-4-4"></path>
-
                         </svg>
 
                         <input
                             type="text"
                             name="movie"
                             id="movie"
-                            placeholder="Search movies..."
+                            placeholder="Search movie title (e.g., Interstellar, Leo, Dune)..."
                             autocomplete="off"
                             required
                         >
 
-                        <button type="submit"
-                            id="searchButton">
-
+                        <button type="submit" id="searchButton">
                             <span>Search Movie</span>
-                            <span>→</span>
-
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M5 12h14"></path>
+                                <path d="m12 5 7 7-7 7"></path>
+                            </svg>
                         </button>
-
                     </div>
-
                 </form>
 
-                <div class="message" id="message">
-                    {% if message %}
-                        {{ message }}
-                    {% endif %}
+                <div class="message{% if message %} visible{% endif %}" id="message" role="alert">
+                    {% if message %}{{ message }}{% endif %}
                 </div>
 
-
                 <div class="hero-actions">
-
                     <a href="#trending" class="primary-button">
-                        Explore Movies <span>→</span>
+                        <span>Explore Collection</span>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M5 12h14"></path>
+                            <path d="m12 5 7 7-7 7"></path>
+                        </svg>
                     </a>
 
                     <a href="/downloads" class="secondary-button">
-                        My Downloads
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                            <polyline points="7 10 12 15 17 10"></polyline>
+                            <line x1="12" y1="15" x2="12" y2="3"></line>
+                        </svg>
+                        <span>My Downloads</span>
                     </a>
-
                 </div>
-
             </div>
 
-
-            <div class="hero-bottom">
-
-                <span>01</span>
-
+            <div class="hero-bottom" aria-hidden="true">
+                <span class="mono-tag">8X TURBO</span>
                 <div class="hero-progress">
                     <div></div>
                 </div>
-
-                <span>03</span>
-
+                <span class="mono-tag">HD • 4K</span>
             </div>
-
         </section>
 
-
-
         <!-- TRENDING MOVIES -->
-
         <section class="movie-section" id="trending">
-
             <div class="section-header">
-
                 <div>
-                    <span class="section-label">EXPLORE COLLECTION</span>
-
-                    <h2>
-                        Trending <span class="gradient-text">Movies</span>
-                    </h2>
-
-                    <p>Discover movies worth watching.</p>
+                    <span class="section-label">CURATED SPOTLIGHT</span>
+                    <h2>Trending <span class="gradient-text">Movies</span></h2>
+                    <p>Click any title to load it straight into the search bar.</p>
                 </div>
 
-                <a href="#movieForm" class="view-all">
-                    Search All Movies <span>→</span>
+                <a href="#movieForm" class="view-all" id="focusSearchLink">
+                    Quick Search
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 12h14"></path>
+                        <path d="m12 5 7 7-7 7"></path>
+                    </svg>
                 </a>
-
             </div>
-
 
             <!-- CATEGORY FILTERS -->
-
-            <div class="filter-container" id="categories">
-
-                <button class="filter-btn active"
-                    data-category="all">All</button>
-
-                <button class="filter-btn"
-                    data-category="action">Action</button>
-
-                <button class="filter-btn"
-                    data-category="sci-fi">Sci-Fi</button>
-
-                <button class="filter-btn"
-                    data-category="drama">Drama</button>
-
-                <button class="filter-btn"
-                    data-category="adventure">Adventure</button>
-
+            <div class="filter-container" id="categories" role="tablist" aria-label="Movie categories">
+                <button type="button" class="filter-btn active" data-category="all">All</button>
+                <button type="button" class="filter-btn" data-category="action">Action</button>
+                <button type="button" class="filter-btn" data-category="sci-fi">Sci-Fi</button>
+                <button type="button" class="filter-btn" data-category="drama">Drama</button>
+                <button type="button" class="filter-btn" data-category="adventure">Adventure</button>
             </div>
 
-
             <!-- MOVIE CARDS -->
-
             <div class="movie-grid" id="movieGrid">
-
-
-                <!-- MOVIE 1 -->
-
-                <article class="movie-card"
-                    data-category="sci-fi adventure">
-
+                <article class="movie-card" data-category="sci-fi adventure">
                     <div class="poster-container">
-
-                        <img
-                            src="https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg"
-                            alt="Dune Part Two poster"
-                            loading="lazy"
-                        >
-
+                        <img src="https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg" alt="Dune Part Two poster" loading="lazy">
                         <div class="poster-overlay">
-
                             <span class="movie-rating">★ 8.5</span>
-
-                            <button class="movie-select"
-                                data-movie="Dune Part Two">
-                                Search Movie →
+                            <button type="button" class="movie-select" data-movie="Dune Part Two">
+                                Select Movie →
                             </button>
-
                         </div>
-
                     </div>
-
                     <div class="movie-info">
-
                         <h3>Dune: Part Two</h3>
-
                         <div class="movie-meta">
                             <span>2024</span>
                             <span>•</span>
                             <span>Sci-Fi</span>
                         </div>
-
                     </div>
-
                 </article>
 
-
-
-                <!-- MOVIE 2 -->
-
-                <article class="movie-card"
-                    data-category="drama">
-
+                <article class="movie-card" data-category="drama">
                     <div class="poster-container">
-
-                        <img
-                            src="https://image.tmdb.org/t/p/w500/ptpr0kGAckfQkJeJIt8st5dglvd.jpg"
-                            alt="Oppenheimer poster"
-                            loading="lazy"
-                        >
-
+                        <img src="https://image.tmdb.org/t/p/w500/ptpr0kGAckfQkJeJIt8st5dglvd.jpg" alt="Oppenheimer poster" loading="lazy">
                         <div class="poster-overlay">
-
                             <span class="movie-rating">★ 8.3</span>
-
-                            <button class="movie-select"
-                                data-movie="Oppenheimer">
-                                Search Movie →
+                            <button type="button" class="movie-select" data-movie="Oppenheimer">
+                                Select Movie →
                             </button>
-
                         </div>
-
                     </div>
-
                     <div class="movie-info">
-
                         <h3>Oppenheimer</h3>
-
                         <div class="movie-meta">
                             <span>2023</span>
                             <span>•</span>
                             <span>Drama</span>
                         </div>
-
                     </div>
-
                 </article>
 
-
-
-                <!-- MOVIE 3 -->
-
-                <article class="movie-card"
-                    data-category="action adventure">
-
+                <article class="movie-card" data-category="action adventure">
                     <div class="poster-container">
-
-                        <img
-                            src="https://image.tmdb.org/t/p/w500/8Vt6mWEReuyOf61Lnj5Xj704m8.jpg"
-                            alt="Spider-Man Across the Spider-Verse poster"
-                            loading="lazy"
-                        >
-
+                        <img src="https://image.tmdb.org/t/p/w500/8Vt6mWEReuyOf61Lnj5Xj704m8.jpg" alt="Spider-Man Across the Spider-Verse poster" loading="lazy">
                         <div class="poster-overlay">
-
                             <span class="movie-rating">★ 8.6</span>
-
-                            <button class="movie-select"
-                                data-movie="Spider-Man Across the Spider-Verse">
-                                Search Movie →
+                            <button type="button" class="movie-select" data-movie="Spider-Man Across the Spider-Verse">
+                                Select Movie →
                             </button>
-
                         </div>
-
                     </div>
-
                     <div class="movie-info">
-
                         <h3>Spider-Man: Across the Spider-Verse</h3>
-
                         <div class="movie-meta">
                             <span>2023</span>
                             <span>•</span>
                             <span>Animation</span>
                         </div>
-
                     </div>
-
                 </article>
 
-
-
-                <!-- MOVIE 4 -->
-
-                <article class="movie-card"
-                    data-category="sci-fi drama">
-
+                <article class="movie-card" data-category="sci-fi drama">
                     <div class="poster-container">
-
-                        <img
-                            src="https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxtngIHl.jpg"
-                            alt="Interstellar poster"
-                            loading="lazy"
-                        >
-
+                        <img src="https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxtngIHl.jpg" alt="Interstellar poster" loading="lazy">
                         <div class="poster-overlay">
-
                             <span class="movie-rating">★ 8.7</span>
-
-                            <button class="movie-select"
-                                data-movie="Interstellar">
-                                Search Movie →
+                            <button type="button" class="movie-select" data-movie="Interstellar">
+                                Select Movie →
                             </button>
-
                         </div>
-
                     </div>
-
                     <div class="movie-info">
-
                         <h3>Interstellar</h3>
-
                         <div class="movie-meta">
                             <span>2014</span>
                             <span>•</span>
                             <span>Sci-Fi</span>
                         </div>
-
                     </div>
-
                 </article>
 
-
-
-                <!-- MOVIE 5 -->
-
-                <article class="movie-card"
-                    data-category="action adventure">
-
+                <article class="movie-card" data-category="action adventure">
                     <div class="poster-container">
-
-                        <img
-                            src="https://image.tmdb.org/t/p/w500/or06FN3Dka5tukK1e9sl16pB3iy.jpg"
-                            alt="Avengers Endgame poster"
-                            loading="lazy"
-                        >
-
+                        <img src="https://image.tmdb.org/t/p/w500/or06FN3Dka5tukK1e9sl16pB3iy.jpg" alt="Avengers Endgame poster" loading="lazy">
                         <div class="poster-overlay">
-
                             <span class="movie-rating">★ 8.4</span>
-
-                            <button class="movie-select"
-                                data-movie="Avengers Endgame">
-                                Search Movie →
+                            <button type="button" class="movie-select" data-movie="Avengers Endgame">
+                                Select Movie →
                             </button>
-
                         </div>
-
                     </div>
-
                     <div class="movie-info">
-
                         <h3>Avengers: Endgame</h3>
-
                         <div class="movie-meta">
                             <span>2019</span>
                             <span>•</span>
                             <span>Action</span>
                         </div>
-
                     </div>
-
                 </article>
-
-
             </div>
 
             <p class="no-movies" id="noMovies">
                 No movies found in this category.
             </p>
-
         </section>
 
-
-
-        <!-- INFOJOY FEATURES -->
-
+        <!-- FEATURES -->
         <section class="features-section">
-
             <div class="section-header">
-
                 <div>
-                    <span class="section-label">WHY INFOJOY</span>
-
-                    <h2>
-                        More Than Just
-                        <span class="gradient-text">Movies.</span>
-                    </h2>
-
-                    <p>Everything organised in one simple experience.</p>
+                    <span class="section-label">BUILT FOR SPEED</span>
+                    <h2>More Than Just <span class="gradient-text">Movies.</span></h2>
+                    <p>Engineered from search to download for effortless performance.</p>
                 </div>
-
             </div>
-
 
             <div class="features-grid">
-
                 <div class="feature-card">
-
                     <div class="feature-icon purple">
-                        ⌕
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="11" cy="11" r="7"></circle>
+                            <path d="m20 20-4-4"></path>
+                        </svg>
                     </div>
-
-                    <h3>Smart Movie Search</h3>
-
+                    <h3>Instant Async Discovery</h3>
                     <p>
-                        Find your favourite movies with a simple
-                        search experience.
+                        Scans release years and editions concurrently to surface the latest verified movie page in seconds.
                     </p>
-
                 </div>
 
-
                 <div class="feature-card">
-
                     <div class="feature-icon blue">
-                        ▣
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+                        </svg>
                     </div>
-
-                    <h3>Quality Selection</h3>
-
+                    <h3>8-Stream Turbo Engine</h3>
                     <p>
-                        Explore available movie quality options
-                        and choose your preference.
+                        Multi-connection HTTP byte-range downloading accelerates transfer speeds while tracking real-time ETA.
                     </p>
-
                 </div>
-
 
                 <div class="feature-card">
-
                     <div class="feature-icon cyan">
-                        ✦
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+                            <line x1="8" y1="21" x2="16" y2="21"></line>
+                            <line x1="12" y1="17" x2="12" y2="21"></line>
+                        </svg>
                     </div>
-
-                    <h3>Movie Information</h3>
-
+                    <h3>Rich Cinema Details</h3>
                     <p>
-                        Discover movie details through a clean
-                        and organised interface.
+                        Automatic TMDB artwork, backdrops, cast, runtime, file size, and resolution presented cleanly.
                     </p>
-
                 </div>
-
             </div>
-
         </section>
 
-
-
         <!-- ABOUT -->
-
         <section class="about-section" id="about">
-
             <div class="about-content">
-
                 <span class="section-label">ABOUT INFOJOY</span>
-
-                <h2>
-                    Infinity of
-                    <span class="gradient-text">Joy.</span>
-                </h2>
-
+                <h2>Infinity of <span class="gradient-text">Joy.</span></h2>
                 <p>
-                    INFOJOY brings movie discovery and movie
-                    information together in one modern platform.
-
-                    Our goal is to create a smooth, simple and
-                    enjoyable movie experience.
+                    INFOJOY brings intelligent movie discovery, high-resolution metadata, and multi-stream
+                    downloading together in a refined dark cinema interface designed for speed and clarity.
                 </p>
 
                 <a href="#trending" class="primary-button">
-                    Discover Movies →
+                    <span>Discover Movies</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 12h14"></path>
+                        <path d="m12 5 7 7-7 7"></path>
+                    </svg>
                 </a>
-
             </div>
 
-            <div class="about-visual">
-
+            <div class="about-visual" aria-hidden="true">
                 <div class="visual-circle circle-one"></div>
                 <div class="visual-circle circle-two"></div>
-
                 <div class="visual-logo">
                     INFO<span>JOY</span>
                 </div>
-
             </div>
-
         </section>
-
     </main>
 
-
-
     <!-- FOOTER -->
-
     <footer class="footer">
-
         <div class="footer-top">
-
             <a href="/" class="logo">
-                <span class="logo-icon">I</span>
+                <span class="logo-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                    </svg>
+                </span>
                 <span>INFO<span class="gradient-text">JOY</span></span>
             </a>
-
-            <p>Discover more. Experience more.</p>
-
+            <p>Discover more. Download faster.</p>
         </div>
 
         <div class="footer-bottom">
-
-            <span>
-                © <span id="year"></span> INFOJOY.
-                All rights reserved.
-            </span>
-
+            <span>© <span id="year"></span> INFOJOY. All rights reserved.</span>
             <span>INFINITY OF JOY</span>
-
         </div>
-
     </footer>
 
-
-
-    <!-- JAVASCRIPT -->
-
     <script>
-
-        // MENU ELEMENTS
-
         const menuButton = document.getElementById("menuButton");
         const closeMenu = document.getElementById("closeMenu");
         const sideMenu = document.getElementById("sideMenu");
         const menuOverlay = document.getElementById("menuOverlay");
 
-
         function openMenu() {
-
             sideMenu.classList.add("active");
             menuOverlay.classList.add("active");
-
             document.body.classList.add("menu-open");
-
+            menuButton.setAttribute("aria-expanded", "true");
         }
-
 
         function closeSideMenu() {
-
             sideMenu.classList.remove("active");
             menuOverlay.classList.remove("active");
-
             document.body.classList.remove("menu-open");
-
+            menuButton.setAttribute("aria-expanded", "false");
         }
 
-
         menuButton.addEventListener("click", openMenu);
-
         closeMenu.addEventListener("click", closeSideMenu);
-
         menuOverlay.addEventListener("click", closeSideMenu);
 
-
         document.addEventListener("keydown", function(event) {
-
             if (event.key === "Escape") {
                 closeSideMenu();
             }
-
         });
-
 
         document.querySelectorAll(".side-links a").forEach(link => {
-
             link.addEventListener("click", closeSideMenu);
-
         });
 
-
-
-        // MOVIE SEARCH
-
         const movieForm = document.getElementById("movieForm");
-
         const movieInput = document.getElementById("movie");
-
         const searchButton = document.getElementById("searchButton");
-
         const message = document.getElementById("message");
+        const defaultButtonHTML = searchButton.innerHTML;
 
+        window.addEventListener("pageshow", function() {
+            searchButton.disabled = false;
+            searchButton.innerHTML = defaultButtonHTML;
+        });
 
         movieForm.addEventListener("submit", function(event) {
-
             if (!movieInput.value.trim()) {
-
                 event.preventDefault();
-
                 message.textContent = "Please enter a movie name.";
-
+                message.classList.add("visible");
+                movieInput.focus();
                 return;
-
             }
 
             searchButton.disabled = true;
-
             searchButton.innerHTML = `
                 <span class="loading-spinner"></span>
-                Searching...
+                <span>Searching...</span>
             `;
-
         });
-
 
         movieInput.addEventListener("input", function() {
-
             message.textContent = "";
-
+            message.classList.remove("visible");
         });
 
-
-
-        // MOVIE CARD SEARCH
-
         document.querySelectorAll(".movie-select").forEach(button => {
-
             button.addEventListener("click", function() {
-
                 const movieName = this.dataset.movie;
-
                 movieInput.value = movieName;
-
+                message.textContent = "";
+                message.classList.remove("visible");
                 movieForm.scrollIntoView({
                     behavior: "smooth",
                     block: "center"
                 });
-
                 movieInput.focus();
-
             });
-
         });
 
-
-
-        // CATEGORY FILTER
+        const focusSearchLink = document.getElementById("focusSearchLink");
+        if (focusSearchLink) {
+            focusSearchLink.addEventListener("click", function(event) {
+                event.preventDefault();
+                movieForm.scrollIntoView({ behavior: "smooth", block: "center" });
+                setTimeout(() => movieInput.focus(), 350);
+            });
+        }
 
         const filterButtons = document.querySelectorAll(".filter-btn");
-
         const movieCards = document.querySelectorAll(".movie-card");
-
         const noMovies = document.getElementById("noMovies");
 
-
         filterButtons.forEach(button => {
-
             button.addEventListener("click", function() {
-
-                filterButtons.forEach(btn => {
-                    btn.classList.remove("active");
-                });
-
+                filterButtons.forEach(btn => btn.classList.remove("active"));
                 this.classList.add("active");
 
                 const category = this.dataset.category;
-
                 let visibleCount = 0;
 
                 movieCards.forEach(card => {
-
-                    const categories = card.dataset.category;
-
-                    const show =
-                        category === "all" ||
-                        categories.includes(category);
-
+                    const categories = card.dataset.category || "";
+                    const show = category === "all" || categories.includes(category);
                     card.style.display = show ? "block" : "none";
-
                     if (show) visibleCount++;
-
                 });
 
-                noMovies.style.display =
-                    visibleCount === 0 ? "block" : "none";
-
+                noMovies.style.display = visibleCount === 0 ? "block" : "none";
             });
-
         });
 
-
-
-        // CURRENT YEAR
-
-        document.getElementById("year").textContent =
-            new Date().getFullYear();
-
-
-
-        // SMOOTH SCROLL
+        document.getElementById("year").textContent = new Date().getFullYear();
 
         document.querySelectorAll('a[href^="#"]').forEach(anchor => {
-
             anchor.addEventListener("click", function(event) {
-
-                const target = document.querySelector(
-                    this.getAttribute("href")
-                );
-
+                const href = this.getAttribute("href");
+                if (href === "#movieForm") return;
+                const target = document.querySelector(href);
                 if (target) {
-
                     event.preventDefault();
-
-                    target.scrollIntoView({
-                        behavior: "smooth"
-                    });
-
+                    target.scrollIntoView({ behavior: "smooth" });
                 }
-
             });
-
         });
-
     </script>
 
 </body>
-
 </html>

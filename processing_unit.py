@@ -1,4 +1,7 @@
 import requests
+from requests.adapters import HTTPAdapter
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 import time
 
@@ -16,6 +19,9 @@ class request_generator:
         self.base_url = "https://moviesda37.com/"
 
         self.session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=10, pool_maxsize=10)
+        self.session.mount("http://", adapter)
+        self.session.mount("https://", adapter)
 
         self.session.headers.update({
             "User-Agent": (
@@ -38,6 +44,7 @@ class request_generator:
 
         self.poster = None
         self.bg_poster = None
+        self.fallback_poster = None
 
         self.details = {}
 
@@ -45,8 +52,30 @@ class request_generator:
         self.count = []
 
         self.dow_pc = None
+        self._tmdb_extractor = None
 
         self.start_time = None
+
+    def _apply_tmdb_results(self, extractor):
+        if not extractor:
+            return
+        poster = extractor.get_poster()
+        bg_poster = extractor.get_background()
+        info = extractor.get_info()
+
+        if poster:
+            self.poster = poster
+        if bg_poster:
+            self.bg_poster = bg_poster
+
+        for k, v in info.items():
+            if v and not self.details.get(k):
+                self.details[k] = v
+
+        if not self.poster and self.fallback_poster:
+            self.poster = self.fallback_poster
+        if not self.bg_poster and self.poster:
+            self.bg_poster = self.poster
 
     # --------------------------------------------------
     # STAGE 1
@@ -60,6 +89,11 @@ class request_generator:
 
         self.start_time = time.time()
 
+        # Start TMDB search immediately in parallel with moviesda URL discovery
+        self._tmdb_extractor = ExtractBG(self.movie_name)
+        executor = ThreadPoolExecutor(max_workers=2)
+        tmdb_search_future = executor.submit(self._tmdb_extractor.prefetch_search)
+
         try:
 
             self.dow_pc = down(
@@ -72,11 +106,13 @@ class request_generator:
         except Exception as e:
 
             print("DOWN ERROR:", e)
+            executor.shutdown(wait=False)
             return False
 
         if not self.dow_pc.result_url:
 
             print("Movie URL not found")
+            executor.shutdown(wait=False)
             return False
 
         print("Movie URL:")
@@ -115,6 +151,7 @@ class request_generator:
         if not extract:
 
             print("First link not found")
+            executor.shutdown(wait=False)
             return False
 
         self.link1 = extract.get("href")
@@ -149,7 +186,43 @@ class request_generator:
 
                 self.details[key_text] = value_text
 
-        return self.stage2(self.link1)
+        # Extract fallback poster from source movie page if available
+        fallback_img = (
+            soup.select_one("div.movie-poster img[src]")
+            or soup.select_one("div.poster img[src]")
+            or soup.select_one("div.cover img[src]")
+            or soup.select_one("div.left img[src]")
+        )
+        if fallback_img and fallback_img.get("src"):
+            self.fallback_poster = urljoin(self.base_url, fallback_img["src"].strip())
+        else:
+            og_img = soup.select_one("meta[property='og:image'][content]")
+            if og_img and og_img.get("content"):
+                self.fallback_poster = urljoin(self.base_url, og_img["content"].strip())
+
+        # Resolve TMDB poster + wide backdrop + overview in parallel with stage2
+        def finish_tmdb():
+            try:
+                tmdb_search_future.result()
+                clean_title = self.details.get("Movie") or self.movie_name
+                if clean_title and clean_title != self.movie_name:
+                    cleaned = ExtractBG._clean_movie_name(clean_title)
+                    if cleaned and cleaned.lower() != self._tmdb_extractor.movie_name.lower():
+                        self._tmdb_extractor = ExtractBG(cleaned, self.dow_pc.year)
+                self._tmdb_extractor.resolve(year=self.dow_pc.year)
+                self._apply_tmdb_results(self._tmdb_extractor)
+            except Exception as e:
+                print("TMDB BEGIN ERROR:", e)
+                if not self.poster and self.fallback_poster:
+                    self.poster = self.fallback_poster
+                if not self.bg_poster and self.poster:
+                    self.bg_poster = self.poster
+
+        tmdb_resolve_future = executor.submit(finish_tmdb)
+        stage2_ok = self.stage2(self.link1)
+        tmdb_resolve_future.result()
+        executor.shutdown(wait=False)
+        return stage2_ok
 
     # --------------------------------------------------
     # STAGE 2
@@ -290,53 +363,34 @@ class request_generator:
             return False
 
         # --------------------------------------------------
-        # GET POSTER + BACKGROUND
+        # USE PREFETCHED POSTER + BACKGROUND OR RETRY IF MISSING
         # --------------------------------------------------
 
-        self.poster = None
-        self.bg_poster = None
+        if not self.poster and not self.bg_poster:
+            def fetch_tmdb():
+                try:
+                    search_title = self.details.get("Movie") or self.movie_name
+                    release_year = getattr(self.dow_pc, "year", None) if self.dow_pc else None
+                    process_bg = ExtractBG(search_title, release_year)
+                    if process_bg.stage_one():
+                        self._apply_tmdb_results(process_bg)
+                    else:
+                        print("TMDB poster extraction failed")
+                except Exception as e:
+                    print("POSTER ERROR:", e)
 
-        try:
+                if not self.poster and self.fallback_poster:
+                    self.poster = self.fallback_poster
+                if not self.bg_poster and self.poster:
+                    self.bg_poster = self.poster
 
-            if self.dow_pc and self.dow_pc.year:
-
-                print("\n" + "=" * 50)
-                print("TMDB POSTER EXTRACTION")
-                print("=" * 50)
-
-                process_bg = ExtractBG(
-                    self.movie_name,
-                    self.dow_pc.year
-                )
-
-                result = process_bg.stage_one()
-
-                if result:
-
-                    self.poster = process_bg.get_poster()
-
-                    self.bg_poster = process_bg.get_background()
-
-                    print("POSTER:", self.poster)
-                    print("BACKGROUND:", self.bg_poster)
-
-                else:
-
-                    print("TMDB poster extraction failed")
-
-            else:
-
-                print("Movie release year is unavailable")
-
-        except Exception as e:
-
-            print("POSTER ERROR:", e)
-
-        # --------------------------------------------------
-        # STAGE 3
-        # --------------------------------------------------
-
-        result = self.stage3(self.link2)
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                tmdb_future = executor.submit(fetch_tmdb)
+                stage3_future = executor.submit(self.stage3, self.link2)
+                result = stage3_future.result()
+                tmdb_future.result()
+        else:
+            result = self.stage3(self.link2)
 
         print("\n" + "=" * 50)
         print("FINAL RESULT")
@@ -526,11 +580,11 @@ class request_generator:
                     strip=True
                 ).rstrip(":")
 
-                value = strong.next_sibling
+                full_text = item.get_text(" ", strip=True)
+                strong_text = strong.get_text(" ", strip=True)
+                value = full_text[len(strong_text):].lstrip(" :").strip()
 
                 if value:
-
-                    value = str(value).strip()
 
                     self.details[key] = value
 

@@ -1,15 +1,27 @@
-import requests
+import json
 import re
-
+import requests
+from requests.adapters import HTTPAdapter
 from urllib.parse import quote, urljoin
 from bs4 import BeautifulSoup
 
 
+_RE_NON_ALNUM = re.compile(r"[^a-z0-9]")
+_RE_YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
+_RE_HEADER_BG = re.compile(
+    r"div\.header\.large\.first\s*\{[^}]*background-image:\s*url\(['\"]?(.*?)['\"]?\)",
+    re.DOTALL
+)
+_RE_ANY_BG = re.compile(r"background-image:\s*url\(['\"]?(.*?)['\"]?\)")
+_RE_ISO_DUR = re.compile(r"PT(?:(\d+)H)?(?:(\d+)M)?")
+
+
 class ExtractBG:
+    """Fast TMDB extractor for poster, wide backdrop, and movie metadata."""
 
-    def __init__(self, movie_name, year):
-
-        self.movie_name = str(movie_name).strip()
+    def __init__(self, movie_name, year=None):
+        self.raw_movie_name = str(movie_name).strip()
+        self.movie_name = self._clean_movie_name(self.raw_movie_name)
         self.year = str(year).strip() if year else None
 
         self.base_url = "https://www.themoviedb.org"
@@ -17,359 +29,368 @@ class ExtractBG:
         self.movie_url = None
         self.poster = None
         self.bg_poster = None
+        self.info = {}
+        self._card_poster = None
+        self._search_cards = None
 
-        self.session = requests
+        self.session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=6, pool_maxsize=6)
+        self.session.mount("http://", adapter)
+        self.session.mount("https://", adapter)
+        # Keep default python-requests User-Agent so TMDB's browser JS gate (X-Gateway-Pass) is not triggered
+        self.session.headers.update({
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Connection": "keep-alive",
+        })
 
-    # --------------------------------------------------
-    # NORMALIZE MOVIE NAME
-    # --------------------------------------------------
+    @staticmethod
+    def _clean_movie_name(name):
+        cleaned = re.sub(r"\(\d{4}\)", " ", name)
+        cleaned = re.sub(r"\b(19|20)\d{2}\b", " ", cleaned)
+        cleaned = re.sub(
+            r"\b(moviesda|tamil|hd|1080p|720p|480p|360p|4k|webrip|hdrip|dvdrip)\b",
+            " ",
+            cleaned,
+            flags=re.IGNORECASE
+        )
+        cleaned = re.sub(r"[-_]+", " ", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        return cleaned or name
 
-    def normalize(self, text):
+    @staticmethod
+    def normalize(text):
+        return _RE_NON_ALNUM.sub("", str(text).lower().strip())
 
-        text = str(text).lower().strip()
-
-        text = re.sub(r"[^a-z0-9]", "", text)
-
-        return text
-
-    # --------------------------------------------------
-    # GET WEB PAGE
-    # --------------------------------------------------
+    @staticmethod
+    def _extract_year_int(text):
+        match = _RE_YEAR.search(str(text or ""))
+        return int(match.group(1)) if match else None
 
     def get_page(self, url):
-
         try:
-
-            response = self.session.get(
-                url,
-                timeout=20
-            )
-
+            response = self.session.get(url, timeout=(4, 7))
             if response.status_code == 200:
-
                 return response.text
 
+            # Retry once with curl UA if TMDB gateway challenges
+            if response.status_code == 403:
+                retry = requests.get(
+                    url,
+                    headers={"User-Agent": "curl/8.7.1", "Accept": "*/*"},
+                    timeout=(4, 7)
+                )
+                if retry.status_code == 200:
+                    return retry.text
+
             print("TMDB request failed:", response.status_code)
-
             return None
-
         except requests.RequestException as error:
-
             print("Connection error:", error)
-
             return None
 
-    # --------------------------------------------------
-    # STAGE ONE - SEARCH MOVIE
-    # --------------------------------------------------
+    def _extract_img_url(self, img):
+        if not img:
+            return None
 
-    def stage_one(self):
+        for attr in ("srcset", "data-srcset"):
+            srcset = (img.get(attr) or "").strip()
+            if not srcset:
+                continue
+            candidates = []
+            for item in srcset.split(","):
+                parts = item.strip().split()
+                if parts:
+                    scale = parts[-1] if len(parts) >= 2 else ""
+                    candidates.append((scale, parts[0]))
+            for scale, url in candidates:
+                if scale == "2x":
+                    return urljoin(self.base_url, url)
+            if candidates:
+                return urljoin(self.base_url, candidates[-1][1])
 
-        print("\nTMDB EXTRACTION")
+        for attr in ("src", "data-src"):
+            src = (img.get(attr) or "").strip()
+            if src and not src.startswith("data:"):
+                return urljoin(self.base_url, src)
 
-        print("-" * 40)
+        return None
 
-        print("Movie name:", self.movie_name)
-        print("Expected year:", self.year)
+    def _parse_card(self, card):
+        link_element = card.select_one("a[href*='/movie/']") or card.find("a", href=True)
+        if not link_element:
+            return None
 
-        # Search URL
+        titles = []
+        h2 = card.select_one("h2")
+        if h2:
+            first_span = h2.select_one("span")
+            if first_span:
+                titles.append(first_span.get_text(strip=True))
+            titles.append(h2.get_text(" ", strip=True))
 
+        img = card.select_one("img.poster") or card.select_one("img")
+        if img and img.get("alt"):
+            titles.append(img.get("alt").strip())
+
+        if link_element.get("title"):
+            titles.append(link_element.get("title").strip())
+
+        titles = [t for t in titles if t]
+        date_el = card.select_one("span.release_date")
+        release_date = date_el.get_text(strip=True) if date_el else ""
+
+        card_poster = self._extract_img_url(img)
+        if card_poster:
+            card_poster = re.sub(
+                r"/t/p/w\d+_and_h\d+_face/",
+                "/t/p/w500/",
+                card_poster
+            )
+
+        overview_el = card.select_one("p")
+        overview = overview_el.get_text(" ", strip=True) if overview_el else ""
+
+        return {
+            "href": link_element["href"],
+            "titles": titles,
+            "release_date": release_date,
+            "year": self._extract_year_int(release_date),
+            "poster": card_poster,
+            "overview": overview,
+        }
+
+    def prefetch_search(self):
+        """Fetch and parse TMDB search results (can run before year is known)."""
         search_query = quote(self.movie_name)
-
-        search_url = (
-            f"{self.base_url}/search/movie?query={search_query}"
-        )
-
-        print("\nSearching TMDB...")
+        search_url = f"{self.base_url}/search/movie?query={search_query}"
 
         html = self.get_page(search_url)
-
         if not html:
-
-            print("Search page unavailable")
-
-            return False
+            self._search_cards = []
+            return []
 
         soup = BeautifulSoup(html, "lxml")
+        movie_results = soup.find("div", id="movie_results") or soup
 
-        movie_results = soup.find(
-            "div",
-            id="movie_results"
-        )
-
-        if not movie_results:
-
-            print("Movie results not found")
-
-            return False
-
-        cards = movie_results.select(
-            "div.media-card-list > div[data-object-id]"
-        )
-
+        cards = movie_results.select("div.media-card-list > div[data-object-id]")
         if not cards:
+            cards = movie_results.select("div.results div.card")
 
-            print("No movies found")
+        self._search_cards = [
+            c for c in (self._parse_card(card) for card in cards[:12]) if c
+        ]
+        return self._search_cards
 
-            return False
-
-        selected_card = None
+    def _select_card(self, parsed_cards, year=None):
+        if not parsed_cards:
+            return None
 
         expected_name = self.normalize(self.movie_name)
+        expected_year = self._extract_year_int(year or self.year)
 
-        # --------------------------------------------------
-        # FIRST: EXACT TITLE + YEAR MATCH
-        # --------------------------------------------------
+        def title_exact(item):
+            return any(self.normalize(t) == expected_name for t in item["titles"])
 
-        for card in cards:
-
-            title_element = card.select_one("h2 > span")
-
-            date_element = card.select_one(
-                "span.release_date"
-            )
-
-            link_element = card.find(
-                "a",
-                href=True
-            )
-
-            if not title_element or not date_element or not link_element:
-                continue
-
-            title = title_element.get_text(strip=True)
-
-            release_date = date_element.get_text(strip=True)
-
-            if (
-                expected_name == self.normalize(title)
-                and self.year
-                and self.year in release_date
-            ):
-
-                selected_card = card
-
-                break
-
-        # --------------------------------------------------
-        # SECOND: YEAR-BASED FALLBACK
-        # --------------------------------------------------
-
-        if not selected_card and self.year:
-
-            for card in cards:
-
-                date_element = card.select_one(
-                    "span.release_date"
-                )
-
-                link_element = card.find(
-                    "a",
-                    href=True
-                )
-
-                if not date_element or not link_element:
-                    continue
-
-                release_date = date_element.get_text(strip=True)
-
-                if self.year in release_date:
-
-                    selected_card = card
-
-                    break
-
-        # --------------------------------------------------
-        # NO MATCH
-        # --------------------------------------------------
-
-        if not selected_card:
-
-            print("Matching movie not found")
-
+        def title_fuzzy(item):
+            if not expected_name:
+                return False
+            for t in item["titles"]:
+                nt = self.normalize(t)
+                if nt and (expected_name in nt or nt in expected_name):
+                    return True
             return False
 
-        # --------------------------------------------------
-        # GET SELECTED MOVIE URL
-        # --------------------------------------------------
+        if expected_year:
+            for item in parsed_cards:
+                if title_exact(item) and item["year"] == expected_year:
+                    return item
 
-        link_element = selected_card.find(
-            "a",
-            href=True
+            for item in parsed_cards:
+                if title_exact(item) and item["year"] and abs(item["year"] - expected_year) <= 1:
+                    return item
+
+            # Top TMDB result matching exact year (handles localized/non-Latin titles)
+            for item in parsed_cards:
+                if item["year"] == expected_year:
+                    return item
+
+            for item in parsed_cards:
+                if title_fuzzy(item) and item["year"] and abs(item["year"] - expected_year) <= 1:
+                    return item
+
+        for item in parsed_cards:
+            if title_exact(item) or title_fuzzy(item):
+                return item
+
+        return parsed_cards[0]
+
+    def resolve(self, year=None):
+        """Select matching card using known year and fetch images + metadata."""
+        if year is not None:
+            self.year = str(year).strip()
+
+        parsed_cards = (
+            self._search_cards
+            if self._search_cards is not None
+            else self.prefetch_search()
         )
 
-        self.movie_url = urljoin(
-            self.base_url,
-            link_element["href"]
-        )
+        selected = self._select_card(parsed_cards, self.year)
+        if not selected:
+            print("Matching movie not found on TMDB")
+            return False
 
-        title_element = selected_card.select_one("h2 > span")
-
-        selected_title = (
-            title_element.get_text(strip=True)
-            if title_element
-            else self.movie_name
-        )
-
-        print("\nSelected movie:", selected_title)
-
-        print("Loading movie details...")
-
-        # --------------------------------------------------
-        # EXTRACT POSTER AND BACKGROUND
-        # --------------------------------------------------
+        self.movie_url = urljoin(self.base_url, selected["href"])
+        self._card_poster = selected["poster"]
+        if selected.get("overview"):
+            self.info["Overview"] = selected["overview"]
+        if selected.get("release_date"):
+            self.info["Release Date"] = selected["release_date"]
 
         self.extract_images()
 
-        if self.poster or self.bg_poster:
+        if not self.poster and self._card_poster:
+            self.poster = self._card_poster
 
-            print("\nExtraction completed!")
+        return bool(self.poster or self.bg_poster)
 
-            return True
-
-        print("\nMovie images not found")
-
-        return False
-
-    # --------------------------------------------------
-    # EXTRACT POSTER AND BACKGROUND
-    # --------------------------------------------------
+    def stage_one(self):
+        self.prefetch_search()
+        return self.resolve(self.year)
 
     def extract_images(self):
-
         html = self.get_page(self.movie_url)
-
         if not html:
-
             return
+
+        # Fast regex pass for header background before DOM parse
+        for style_match in _RE_HEADER_BG.finditer(html):
+            self.bg_poster = urljoin(self.base_url, style_match.group(1).strip())
+            break
 
         soup = BeautifulSoup(html, "lxml")
 
         # --------------------------------------------------
         # POSTER
         # --------------------------------------------------
-
-        img = soup.select_one("img.poster")
-
-        if img:
-
-            srcset = img.get("srcset", "")
-
-            for item in srcset.split(","):
-
-                parts = item.strip().split()
-
-                if len(parts) >= 2 and parts[-1] == "2x":
-
-                    self.poster = urljoin(
-                        self.base_url,
-                        parts[0]
-                    )
-
-                    break
-
-            # Fallback to normal image URL
-
-            if not self.poster:
-
-                src = img.get("src")
-
-                if src:
-
-                    self.poster = urljoin(
-                        self.base_url,
-                        src
-                    )
-
-        # --------------------------------------------------
-        # BACKGROUND
-        # --------------------------------------------------
-
-        header = soup.select_one(
-            "div.header.large.first"
+        poster_img = (
+            soup.select_one("section.inner_content div.poster img.poster")
+            or soup.select_one("div.header img.poster")
+            or soup.select_one("img.poster")
         )
+        self.poster = self._extract_img_url(poster_img)
 
-        if header:
-
-            style = header.get("style", "")
-
-            match = re.search(
-                r"background-image:\s*url\(['\"]?(.*?)['\"]?\)",
-                style
-            )
-
-            if match:
-
-                self.bg_poster = urljoin(
-                    self.base_url,
-                    match.group(1)
-                )
+        og_images = [
+            urljoin(self.base_url, m["content"].strip())
+            for m in soup.select("meta[property='og:image'][content]")
+            if m.get("content", "").strip()
+        ]
+        if not self.poster and og_images:
+            self.poster = og_images[0]
 
         # --------------------------------------------------
-        # FALLBACK: STYLE TAG
+        # WIDE BACKDROP (bg_poster)
         # --------------------------------------------------
+        if not self.bg_poster:
+            header = soup.select_one("div.header.large.first")
+            if header:
+                match = _RE_ANY_BG.search(header.get("style", ""))
+                if match:
+                    self.bg_poster = urljoin(self.base_url, match.group(1).strip())
 
         if not self.bg_poster:
-
             for style_tag in soup.find_all("style"):
-
                 css = style_tag.get_text()
-
-                match = re.search(
-                    r"background-image:\s*url\(['\"]?(.*?)['\"]?\)",
-                    css
-                )
-
-                if match:
-
-                    self.bg_poster = urljoin(
-                        self.base_url,
-                        match.group(1)
-                    )
-
+                for bg_match in _RE_ANY_BG.finditer(css):
+                    candidate = bg_match.group(1).strip()
+                    if "themoviedb.org/t/p/" in candidate or "tmdb.org/t/p/" in candidate:
+                        self.bg_poster = urljoin(self.base_url, candidate)
+                        break
+                if self.bg_poster:
                     break
 
-    # --------------------------------------------------
-    # GET POSTER
-    # --------------------------------------------------
+        if not self.bg_poster and len(og_images) >= 2:
+            self.bg_poster = og_images[1]
+
+        # --------------------------------------------------
+        # MOVIE INFORMATION (Overview, Rating, Runtime, Genres)
+        # --------------------------------------------------
+        overview_p = soup.select_one("div.overview p")
+        if overview_p:
+            ov = overview_p.get_text(" ", strip=True)
+            if ov:
+                self.info["Overview"] = ov
+
+        score = soup.select_one("div.user_score_chart[data-percent]")
+        if score:
+            pct = score.get("data-percent", "").strip()
+            if pct.isdigit() and int(pct) > 0:
+                self.info["TMDB Rating"] = f"{int(pct) / 10:.1f}/10"
+
+        runtime_el = soup.select_one("span.runtime")
+        if runtime_el:
+            rt = runtime_el.get_text(" ", strip=True)
+            if rt:
+                self.info["TMDB Runtime"] = rt
+
+        genres_el = soup.select_one("span.genres")
+        if genres_el:
+            g_text = ", ".join(
+                a.get_text(strip=True) for a in genres_el.select("a") if a.get_text(strip=True)
+            )
+            if g_text:
+                self.info["TMDB Genres"] = g_text
+
+        release_el = soup.select_one("span.release")
+        if release_el:
+            rel = release_el.get_text(" ", strip=True)
+            if rel:
+                self.info["Release Date"] = rel
+
+        # JSON-LD fallback for any missing metadata
+        ld_script = soup.select_one("script[type='application/ld+json']")
+        if ld_script and ld_script.string:
+            try:
+                ld = json.loads(ld_script.string)
+                if isinstance(ld, dict):
+                    if not self.info.get("Overview") and ld.get("description"):
+                        self.info["Overview"] = str(ld["description"]).strip()
+                    if not self.info.get("TMDB Rating") and isinstance(ld.get("aggregateRating"), dict):
+                        rv = ld["aggregateRating"].get("ratingValue")
+                        if rv:
+                            self.info["TMDB Rating"] = f"{rv}/10"
+                    if not self.info.get("TMDB Genres") and ld.get("genre"):
+                        g = ld["genre"]
+                        self.info["TMDB Genres"] = ", ".join(g) if isinstance(g, list) else str(g)
+                    if not self.info.get("TMDB Runtime") and ld.get("duration"):
+                        m = _RE_ISO_DUR.match(str(ld["duration"]))
+                        if m:
+                            h, mins = m.group(1), m.group(2)
+                            parts = []
+                            if h:
+                                parts.append(f"{h}h")
+                            if mins:
+                                parts.append(f"{mins}m")
+                            if parts:
+                                self.info["TMDB Runtime"] = " ".join(parts)
+            except (ValueError, TypeError):
+                pass
 
     def get_poster(self):
-
         return self.poster
 
-    # --------------------------------------------------
-    # GET BACKGROUND
-    # --------------------------------------------------
-
     def get_background(self):
-
         return self.bg_poster
 
+    def get_info(self):
+        return dict(self.info)
 
-# --------------------------------------------------
-# DIRECT TEST
-# --------------------------------------------------
 
 if __name__ == "__main__":
-
-    movie = "scene"
-
-    year = "2026"
-
-    extractor = ExtractBG(movie, year)
-
+    extractor = ExtractBG("scene", "2026")
     result = extractor.stage_one()
-
-    print("\n" + "=" * 40)
-
-    print("FINAL RESULT")
-
-    print("=" * 40)
-
-    print("Success:", result)
-
-    print("Movie URL:", extractor.movie_url)
-
+    print("\nSuccess:", result)
     print("Poster:", extractor.get_poster())
-
     print("Background:", extractor.get_background())
+    print("Info:", extractor.get_info())

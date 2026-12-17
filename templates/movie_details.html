@@ -2,666 +2,522 @@
 <html lang="en">
 
 <head>
-
     <meta charset="UTF-8">
-
-    <meta name="viewport"
-          content="width=device-width, initial-scale=1.0">
-
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>INFOJOY | {{ movie }}</title>
 
-    <link rel="stylesheet"
-          href="{{ url_for('static', filename='css/style3.css') }}?v=41">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
-    <link rel="icon"
-          type="image/svg+xml"
-          href="{{ url_for('static', filename='images/favicon.svg') }}">
-
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style3.css') }}?v=50">
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
 </head>
 
 <body>
+    <div class="movie-page">
 
-<div class="movie-page">
+        <!-- BACKGROUND -->
+        <div class="background"
+             {% if bg_poster or poster %}
+             style="background-image: url('{{ bg_poster or poster }}');"
+             {% endif %}>
+        </div>
+        <div class="background-overlay"></div>
 
-    <!-- BACKGROUND -->
+        <!-- NAVIGATION -->
+        <header class="navbar">
+            <a href="/" class="logo">
+                <span class="logo-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                    </svg>
+                </span>
+                <span>INFO<span class="gradient-text">JOY</span></span>
+            </a>
 
-    <div class="background"
-         {% if bg_poster %}
-         style="background-image: url('{{ bg_poster }}');"
-         {% endif %}>
+            <div class="nav-actions">
+                <a href="/downloads" class="home-btn">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                        <polyline points="7 10 12 15 17 10"></polyline>
+                        <line x1="12" y1="15" x2="12" y2="3"></line>
+                    </svg>
+                    <span>My Downloads</span>
+                </a>
+                <a href="/" class="home-btn">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="m12 19-7-7 7-7"></path>
+                        <path d="M19 12H5"></path>
+                    </svg>
+                    <span>Search</span>
+                </a>
+            </div>
+        </header>
+
+        <!-- MAIN CONTENT -->
+        <main class="content">
+
+            <!-- POSTER -->
+            <section class="poster-section">
+                {% if poster %}
+                <img
+                    src="{{ poster }}"
+                    alt="{{ movie }} poster"
+                    class="poster"
+                    id="moviePoster"
+                    referrerpolicy="no-referrer"
+                    onerror="this.style.display='none'; document.getElementById('posterFallback').style.display='flex';"
+                >
+                <div class="poster-placeholder" id="posterFallback" style="display:none;">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <rect x="2" y="2" width="20" height="20" rx="2.18"></rect>
+                        <line x1="7" y1="2" x2="7" y2="22"></line>
+                        <line x1="17" y1="2" x2="17" y2="22"></line>
+                        <line x1="2" y1="12" x2="22" y2="12"></line>
+                    </svg>
+                    <span>POSTER UNAVAILABLE</span>
+                </div>
+                {% else %}
+                <div class="poster-placeholder">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <rect x="2" y="2" width="20" height="20" rx="2.18"></rect>
+                        <line x1="7" y1="2" x2="7" y2="22"></line>
+                        <line x1="17" y1="2" x2="17" y2="22"></line>
+                        <line x1="2" y1="12" x2="22" y2="12"></line>
+                    </svg>
+                    <span>POSTER UNAVAILABLE</span>
+                </div>
+                {% endif %}
+            </section>
+
+            <!-- MOVIE INFORMATION -->
+            <section class="movie-information">
+
+                <div class="title-section">
+                    <div class="badge-row">
+                        <span class="movie-label">FEATURED RELEASE</span>
+                        {% if quality %}
+                        <span class="quality-pill">{{ quality }}</span>
+                        {% endif %}
+                    </div>
+
+                    <h1>{{ movie }}</h1>
+
+                    <div class="meta-strip">
+                        <span class="release">
+                            {{ details.get('Added On') or details.get('Release Date') or 'Release date unavailable' }}
+                        </span>
+                        {% set movie_rating = details.get('Movie Rating') or details.get('TMDB Rating') %}
+                        {% if movie_rating %}
+                        <span class="dot">•</span>
+                        <span class="rating-inline">
+                            <span class="stars">★</span>
+                            <strong>{{ movie_rating }}</strong>
+                        </span>
+                        {% endif %}
+                        {% if details.get('Genres') or details.get('TMDB Genres') %}
+                        <span class="dot">•</span>
+                        <span>{{ details.get('Genres') or details.get('TMDB Genres') }}</span>
+                        {% endif %}
+                    </div>
+                </div>
+
+                <!-- OVERVIEW -->
+                <div class="overview">
+                    <h2>Overview</h2>
+                    <p>{{ details.get('Overview') or details.get('Genres') or 'No description available.' }}</p>
+                </div>
+
+                <!-- MAIN DETAILS -->
+                <div class="details-grid">
+                    <div class="detail-card">
+                        <span>Director</span>
+                        <strong>{{ details.get('Director', 'N/A') }}</strong>
+                    </div>
+
+                    <div class="detail-card">
+                        <span>Starring</span>
+                        <strong>{{ details.get('Starring', 'N/A') }}</strong>
+                    </div>
+
+                    <div class="detail-card">
+                        <span>Runtime</span>
+                        <strong>{{ details.get('Duration') or details.get('TMDB Runtime') or 'N/A' }}</strong>
+                    </div>
+
+                    <div class="detail-card">
+                        <span>Language</span>
+                        <strong>{{ details.get('Language', 'N/A') }}</strong>
+                    </div>
+
+                    <div class="detail-card">
+                        <span>File Size</span>
+                        <strong>{{ details.get('File Size', 'N/A') }}</strong>
+                    </div>
+
+                    <div class="detail-card">
+                        <span>Resolution</span>
+                        <strong>{{ details.get('Video Resolution', 'N/A') }}</strong>
+                    </div>
+
+                    <div class="detail-card">
+                        <span>Edition</span>
+                        <strong>{{ quality or 'Standard' }}</strong>
+                    </div>
+
+                    <div class="detail-card">
+                        <span>Format</span>
+                        <strong>{{ details.get('Download Format', 'MP4') }}</strong>
+                    </div>
+                </div>
+
+                <!-- DOWNLOAD COMMAND CENTER -->
+                <div class="download-section" id="downloadCard">
+                    <div class="download-header">
+                        <div class="download-status-left">
+                            <div class="status-pill" id="statusPill">
+                                <span class="status-dot" id="statusDot"></span>
+                                <span id="statusBadgeText">READY</span>
+                            </div>
+                            <h2 id="downloadTitle">Ready for Turbo Download</h2>
+                            <span class="mode-text" id="downloadMode">Multi-stream accelerated downloader</span>
+                        </div>
+
+                        <div class="percentage-box">
+                            <span id="downloadPercentage">0.00%</span>
+                        </div>
+                    </div>
+
+                    <!-- PROGRESS -->
+                    <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressTrack">
+                        <div id="progressBar" class="progress-bar"></div>
+                    </div>
+
+                    <!-- DOWNLOAD TELEMETRY -->
+                    <div class="download-stats">
+                        <div class="stat-item">
+                            <span>Speed</span>
+                            <strong id="speed">0.00 MB/s</strong>
+                        </div>
+
+                        <div class="stat-item">
+                            <span>Transferred</span>
+                            <strong id="downloaded">0.00 MB</strong>
+                        </div>
+
+                        <div class="stat-item">
+                            <span>Elapsed</span>
+                            <strong id="elapsed">00:00</strong>
+                        </div>
+
+                        <div class="stat-item">
+                            <span>ETA</span>
+                            <strong id="eta">00:00</strong>
+                        </div>
+                    </div>
+
+                    <!-- ERROR / INFO BANNER -->
+                    <div id="downloadFeedback" class="download-feedback" style="display:none;" role="alert"></div>
+
+                    <!-- BUTTONS -->
+                    <div class="download-buttons">
+                        <button type="button" id="downloadBtn" class="download-btn" onclick="startDownload()">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+                            </svg>
+                            <span>Start Turbo Download</span>
+                        </button>
+
+                        <button type="button" id="cancelBtn" class="cancel-btn" onclick="cancelDownload()" style="display:none;">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="12" cy="12" r="10"></circle>
+                                <line x1="15" y1="9" x2="9" y2="15"></line>
+                                <line x1="9" y1="9" x2="15" y2="15"></line>
+                            </svg>
+                            <span>Cancel</span>
+                        </button>
+
+                        <a id="saveFileBtn" href="#" class="save-btn" style="display:none;">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                <polyline points="7 10 12 15 17 10"></polyline>
+                                <line x1="12" y1="15" x2="12" y2="3"></line>
+                            </svg>
+                            <span>Save to Device</span>
+                        </a>
+
+                        {% if link %}
+                        <a href="{{ link }}" target="_blank" rel="noopener noreferrer" class="direct-link-btn">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                                <polyline points="15 3 21 3 21 9"></polyline>
+                                <line x1="10" y1="14" x2="21" y2="3"></line>
+                            </svg>
+                            <span>Direct Link</span>
+                        </a>
+                        {% endif %}
+                    </div>
+                </div>
+
+            </section>
+
+        </main>
     </div>
 
-    <div class="background-overlay"></div>
-
-
-    <!-- NAVIGATION -->
-
-    <header class="navbar">
-
-        <a href="/" class="logo">
-            INFOJOY
-        </a>
-
-        <a href="/" class="home-btn">
-            ← Home
-        </a>
-
-    </header>
-
-
-    <!-- MAIN CONTENT -->
-
-    <main class="content">
-
-        <!-- POSTER -->
-
-        <section class="poster-section">
-
-            {% if poster %}
-
-            <img
-                src="{{ poster }}"
-                alt="{{ movie }} poster"
-                class="poster"
-                onerror="this.style.display='none';"
-            >
-
-            {% else %}
-
-            <div class="poster-placeholder">
-                POSTER UNAVAILABLE
-            </div>
-
-            {% endif %}
-
-        </section>
-
-
-        <!-- MOVIE INFORMATION -->
-
-        <section class="movie-information">
-
-
-            <!-- TITLE -->
-
-            <div class="title-section">
-
-                <span class="movie-label">
-                    MOVIE DETAILS
-                </span>
-
-                <h1>{{ movie }}</h1>
-
-                <div class="release">
-
-                    {{ details.get('Added On', 'Release date unavailable') }}
-
-                </div>
-
-            </div>
-
-
-            <!-- RATING -->
-
-            <div class="rating">
-
-                <span class="stars">
-                    ★★★★★
-                </span>
-
-                <strong>
-                    {{ details.get('Movie Rating', 'N/A') }}
-                </strong>
-
-            </div>
-
-
-            <!-- OVERVIEW -->
-
-            <div class="overview">
-
-                <h2>Movie Information</h2>
-
-                <p>
-                    {{ details.get('Genres', 'No description available.') }}
-                </p>
-
-            </div>
-
-
-            <!-- MAIN DETAILS -->
-
-            <div class="details-grid">
-
-
-                <div class="detail-card">
-
-                    <span>Director</span>
-
-                    <strong>
-                        {{ details.get('Director', 'N/A') }}
-                    </strong>
-
-                </div>
-
-
-                <div class="detail-card">
-
-                    <span>Starring</span>
-
-                    <strong>
-                        {{ details.get('Starring', 'N/A') }}
-                    </strong>
-
-                </div>
-
-
-                <div class="detail-card">
-
-                    <span>Runtime</span>
-
-                    <strong>
-                        {{ details.get('Duration', 'N/A') }}
-                    </strong>
-
-                </div>
-
-
-                <div class="detail-card">
-
-                    <span>Language</span>
-
-                    <strong>
-                        {{ details.get('Language', 'N/A') }}
-                    </strong>
-
-                </div>
-
-
-                <div class="detail-card">
-
-                    <span>File Size</span>
-
-                    <strong>
-                        {{ details.get('File Size', 'N/A') }}
-                    </strong>
-
-                </div>
-
-
-                <div class="detail-card">
-
-                    <span>Resolution</span>
-
-                    <strong>
-                        {{ details.get('Video Resolution', 'N/A') }}
-                    </strong>
-
-                </div>
-
-
-                <div class="detail-card">
-
-                    <span>Quality</span>
-
-                    <strong>
-                        {{ quality }}
-                    </strong>
-
-                </div>
-
-
-                <div class="detail-card">
-
-                    <span>Format</span>
-
-                    <strong>
-                        {{ details.get('Download Format', 'N/A') }}
-                    </strong>
-
-                </div>
-
-
-            </div>
-
-
-            <!-- DOWNLOAD STATUS -->
-
-            <div class="download-section">
-
-                <div class="download-header">
-
-                    <div>
-
-                        <span class="section-label">
-                            DOWNLOAD STATUS
-                        </span>
-
-                        <h2 id="downloadTitle">
-                            Ready
-                        </h2>
-
-                    </div>
-
-                    <span id="downloadPercentage">
-                        0%
-                    </span>
-
-                </div>
-
-
-                <!-- PROGRESS -->
-
-                <div class="progress-track">
-
-                    <div
-                        id="progressBar"
-                        class="progress-bar">
-                    </div>
-
-                </div>
-
-
-                <!-- DOWNLOAD INFORMATION -->
-
-                <div class="download-stats">
-
-                    <div>
-
-                        <span>Speed</span>
-
-                        <strong id="speed">
-                            0 MB/s
-                        </strong>
-
-                    </div>
-
-
-                    <div>
-
-                        <span>Downloaded</span>
-
-                        <strong id="downloaded">
-                            0 MB
-                        </strong>
-
-                    </div>
-
-
-                    <div>
-
-                        <span>Time</span>
-
-                        <strong id="elapsed">
-                            00:00
-                        </strong>
-
-                    </div>
-
-
-                    <div>
-
-                        <span>ETA</span>
-
-                        <strong id="eta">
-                            00:00
-                        </strong>
-
-                    </div>
-
-                </div>
-
-
-                <!-- BUTTONS -->
-
-                <div class="download-buttons">
-
-                    <button
-                        id="downloadBtn"
-                        class="download-btn"
-                        onclick="startDownload()">
-
-                        START DOWNLOAD
-
-                    </button>
-
-                    <button
-                        id="cancelBtn"
-                        class="cancel-btn"
-                        onclick="cancelDownload()"
-                        style="display:none;">
-
-                        CANCEL
-
-                    </button>
-
-                </div>
-
-            </div>
-
-
-        </section>
-
-    </main>
-
-</div>
-
-
-<!-- JAVASCRIPT -->
-
-<script>
-
-let polling = false;
-let cancelling = false;
-let timer = null;
-
-
-// ==========================================================
-// ELEMENTS
-// ==========================================================
-
-const elements = {
-
-    title: document.getElementById("downloadTitle"),
-
-    percentage: document.getElementById("downloadPercentage"),
-
-    progress: document.getElementById("progressBar"),
-
-    speed: document.getElementById("speed"),
-
-    downloaded: document.getElementById("downloaded"),
-
-    elapsed: document.getElementById("elapsed"),
-
-    eta: document.getElementById("eta"),
-
-    downloadBtn: document.getElementById("downloadBtn"),
-
-    cancelBtn: document.getElementById("cancelBtn")
-
-};
-
-
-// ==========================================================
-// FORMAT SIZE
-// ==========================================================
-
-function formatSize(value) {
-
-    value = Number(value) || 0;
-
-    if (value >= 1000) {
-
-        return (value / 1000).toFixed(2) + " GB";
-
-    }
-
-    return value.toFixed(2) + " MB";
-
-}
-
-
-// ==========================================================
-// START DOWNLOAD
-// ==========================================================
-
-async function startDownload() {
-
-    if (polling) return;
-
-    polling = true;
-
-    cancelling = false;
-
-    elements.downloadBtn.disabled = true;
-
-    elements.downloadBtn.innerText = "STARTING...";
-
-    elements.cancelBtn.style.display = "inline-block";
-
-    elements.title.innerText = "Starting download...";
-
-    elements.progress.style.width = "0%";
-
-    elements.percentage.innerText = "0%";
-
-    try {
-
-        const response = await fetch(
-            "/start_download",
-            {
-                method: "POST"
-            }
-        );
-
-        const data = await response.json();
-
-        if (!data.success) {
-
-            throw new Error(data.error);
-
-        }
-
-        checkStatus();
-
-    }
-
-    catch (error) {
-
-        polling = false;
-
-        elements.title.innerText = error.message;
-
-        elements.downloadBtn.disabled = false;
-
-        elements.downloadBtn.innerText = "START DOWNLOAD";
-
-        elements.cancelBtn.style.display = "none";
-
-    }
-
-}
-
-
-// ==========================================================
-// CHECK DOWNLOAD STATUS
-// ==========================================================
-
-async function checkStatus() {
-
-    if (!polling) return;
-
-    try {
-
-        const response = await fetch(
-            "/download_status"
-        );
-
-        const data = await response.json();
-
-
-        // STATUS TITLE
-
-        const titles = {
-
-            starting: "Starting download...",
-
-            downloading: "Downloading...",
-
-            cancelling: "Cancelling...",
-
-            cancelled: "Download cancelled",
-
-            completed: "Download completed",
-
-            error: "Download failed"
-
+    <script>
+        let polling = false;
+        let cancelling = false;
+        let timer = null;
+
+        const elements = {
+            card: document.getElementById("downloadCard"),
+            statusPill: document.getElementById("statusPill"),
+            statusBadgeText: document.getElementById("statusBadgeText"),
+            title: document.getElementById("downloadTitle"),
+            mode: document.getElementById("downloadMode"),
+            percentage: document.getElementById("downloadPercentage"),
+            progressTrack: document.getElementById("progressTrack"),
+            progress: document.getElementById("progressBar"),
+            speed: document.getElementById("speed"),
+            downloaded: document.getElementById("downloaded"),
+            elapsed: document.getElementById("elapsed"),
+            eta: document.getElementById("eta"),
+            feedback: document.getElementById("downloadFeedback"),
+            downloadBtn: document.getElementById("downloadBtn"),
+            cancelBtn: document.getElementById("cancelBtn"),
+            saveFileBtn: document.getElementById("saveFileBtn")
         };
 
-        elements.title.innerText =
-            titles[data.status] || data.message || "Processing";
-
-
-        // PERCENTAGE
-
-        let percentage = Number(data.percentage) || 0;
-
-        percentage = Math.max(
-            0,
-            Math.min(100, percentage)
-        );
-
-        elements.percentage.innerText =
-            percentage.toFixed(2) + "%";
-
-        elements.progress.style.width =
-            percentage + "%";
-
-
-        // SPEED
-
-        elements.speed.innerText =
-            (Number(data.speed) || 0).toFixed(2) + " MB/s";
-
-
-        // DOWNLOADED
-
-        elements.downloaded.innerText =
-            formatSize(data.downloaded);
-
-
-        // TIME
-
-        elements.elapsed.innerText =
-            data.elapsed || "00:00";
-
-
-        // ETA
-
-        elements.eta.innerText =
-            data.eta || "00:00";
-
-
-        // COMPLETED
-
-        if (data.status === "completed") {
-
-            polling = false;
-
-            elements.downloadBtn.innerText = "COMPLETED";
-
-            elements.cancelBtn.style.display = "none";
-
-            return;
-
-        }
-
-
-        // CANCELLED
-
-        if (data.status === "cancelled") {
-
-            polling = false;
-
-            cancelling = false;
-
-            elements.downloadBtn.disabled = false;
-
-            elements.downloadBtn.innerText = "START DOWNLOAD";
-
-            elements.cancelBtn.style.display = "none";
-
-            return;
-
-        }
-
-
-        // ERROR
-
-        if (data.status === "error") {
-
-            polling = false;
-
-            elements.downloadBtn.disabled = false;
-
-            elements.downloadBtn.innerText = "RETRY";
-
-            elements.cancelBtn.style.display = "none";
-
-            console.error(data.error);
-
-            return;
-
-        }
-
-
-        // CONTINUE POLLING
-
-        timer = setTimeout(checkStatus, 1000);
-
-    }
-
-    catch (error) {
-
-        console.error(error);
-
-        timer = setTimeout(checkStatus, 2000);
-
-    }
-
-}
-
-
-// ==========================================================
-// CANCEL DOWNLOAD
-// ==========================================================
-
-async function cancelDownload() {
-
-    if (!polling || cancelling) return;
-
-    cancelling = true;
-
-    elements.cancelBtn.disabled = true;
-
-    elements.cancelBtn.innerText = "CANCELLING...";
-
-    try {
-
-        const response = await fetch(
-            "/cancel_download",
-            {
-                method: "POST"
+        const defaultBtnHTML = elements.downloadBtn.innerHTML;
+
+        function formatSize(value) {
+            value = Number(value) || 0;
+            if (value >= 1024) {
+                return (value / 1024).toFixed(2) + " GB";
             }
-        );
-
-        const data = await response.json();
-
-        if (!data.success) {
-
-            throw new Error(data.error);
-
+            return value.toFixed(2) + " MB";
         }
 
-    }
+        function setFeedback(text, type) {
+            if (!text) {
+                elements.feedback.style.display = "none";
+                elements.feedback.textContent = "";
+                elements.feedback.className = "download-feedback";
+                return;
+            }
+            elements.feedback.style.display = "block";
+            elements.feedback.textContent = text;
+            elements.feedback.className = "download-feedback " + (type || "info");
+        }
 
-    catch (error) {
+        function applyStatusUI(data) {
+            const status = data.status || "idle";
 
-        cancelling = false;
+            elements.statusPill.className = "status-pill status-" + status;
 
-        elements.cancelBtn.disabled = false;
+            const badgeLabels = {
+                idle: "READY",
+                connecting: "CONNECTING",
+                starting: "INITIALIZING",
+                downloading: "ACTIVE",
+                cancelling: "CANCELLING",
+                cancelled: "CANCELLED",
+                completed: "COMPLETED",
+                error: "FAILED"
+            };
+            elements.statusBadgeText.textContent = badgeLabels[status] || status.toUpperCase();
 
-        elements.cancelBtn.innerText = "CANCEL";
+            const titles = {
+                idle: "Ready for Turbo Download",
+                connecting: "Connecting to media server...",
+                starting: "Probing server & allocating streams...",
+                downloading: "Downloading movie...",
+                cancelling: "Stopping streams & cleaning up...",
+                cancelled: "Download cancelled",
+                completed: "Download completed!",
+                error: "Download failed"
+            };
+            elements.title.textContent = titles[status] || data.message || "Processing";
 
-        console.error(error);
+            if (data.mode && data.mode !== "Ready") {
+                elements.mode.textContent = data.mode;
+            } else {
+                elements.mode.textContent = "Multi-stream accelerated downloader";
+            }
 
-    }
+            let percentage = Number(data.percentage) || 0;
+            percentage = Math.max(0, Math.min(100, percentage));
+            elements.percentage.textContent = percentage.toFixed(2) + "%";
+            elements.progress.style.width = percentage + "%";
+            elements.progressTrack.setAttribute("aria-valuenow", Math.round(percentage));
 
-}
+            elements.speed.textContent = (Number(data.speed) || 0).toFixed(2) + " MB/s";
 
-</script>
+            const dlText = formatSize(data.downloaded);
+            const totalVal = Number(data.total) || 0;
+            elements.downloaded.textContent = totalVal > 0 ? `${dlText} / ${formatSize(totalVal)}` : dlText;
 
+            elements.elapsed.textContent = data.elapsed || "00:00";
+            elements.eta.textContent = data.eta || "00:00";
+
+            if (status === "completed") {
+                polling = false;
+                cancelling = false;
+                elements.downloadBtn.disabled = false;
+                elements.downloadBtn.innerHTML = `<span>Download Again</span>`;
+                elements.cancelBtn.style.display = "none";
+
+                if (data.file_basename) {
+                    elements.saveFileBtn.href = "/download_file/" + encodeURIComponent(data.file_basename);
+                    elements.saveFileBtn.style.display = "inline-flex";
+                }
+                setFeedback(
+                    data.filename
+                        ? `Saved to: ${data.filename}`
+                        : "Movie downloaded successfully.",
+                    "success"
+                );
+                return "done";
+            }
+
+            if (status === "cancelled") {
+                polling = false;
+                cancelling = false;
+                elements.downloadBtn.disabled = false;
+                elements.downloadBtn.innerHTML = defaultBtnHTML;
+                elements.cancelBtn.style.display = "none";
+                elements.saveFileBtn.style.display = "none";
+                setFeedback("Download was cancelled.", "info");
+                return "done";
+            }
+
+            if (status === "error") {
+                polling = false;
+                cancelling = false;
+                elements.downloadBtn.disabled = false;
+                elements.downloadBtn.innerHTML = `<span>Retry Download</span>`;
+                elements.cancelBtn.style.display = "none";
+                elements.saveFileBtn.style.display = "none";
+                setFeedback(data.error || data.message || "Download failed.", "error");
+                return "done";
+            }
+
+            if (data.running) {
+                elements.downloadBtn.disabled = true;
+                elements.downloadBtn.innerHTML = `
+                    <span class="loading-spinner"></span>
+                    <span>Downloading...</span>
+                `;
+                elements.cancelBtn.style.display = "inline-flex";
+                elements.cancelBtn.disabled = cancelling || status === "cancelling";
+                elements.saveFileBtn.style.display = "none";
+                setFeedback("", "");
+            }
+
+            return "active";
+        }
+
+        async function startDownload() {
+            if (polling) return;
+
+            polling = true;
+            cancelling = false;
+            clearTimeout(timer);
+
+            setFeedback("", "");
+            elements.saveFileBtn.style.display = "none";
+            elements.downloadBtn.disabled = true;
+            elements.downloadBtn.innerHTML = `
+                <span class="loading-spinner"></span>
+                <span>Starting...</span>
+            `;
+            elements.cancelBtn.style.display = "inline-flex";
+            elements.cancelBtn.disabled = false;
+            elements.cancelBtn.querySelector("span").textContent = "Cancel";
+            elements.title.textContent = "Starting turbo download...";
+            elements.progress.style.width = "0%";
+            elements.percentage.textContent = "0.00%";
+
+            try {
+                const response = await fetch("/start_download", { method: "POST" });
+                const text = await response.text();
+                let data;
+                try {
+                    data = JSON.parse(text);
+                } catch (e) {
+                    throw new Error("Server returned an unexpected response.");
+                }
+
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || "Unable to start download.");
+                }
+
+                checkStatus();
+            } catch (error) {
+                polling = false;
+                elements.title.textContent = "Could not start download";
+                elements.downloadBtn.disabled = false;
+                elements.downloadBtn.innerHTML = defaultBtnHTML;
+                elements.cancelBtn.style.display = "none";
+                setFeedback(error.message, "error");
+            }
+        }
+
+        async function checkStatus() {
+            if (!polling) return;
+            clearTimeout(timer);
+
+            try {
+                const response = await fetch("/download_status", { cache: "no-store" });
+                const data = await response.json();
+                const state = applyStatusUI(data);
+
+                if (state === "active" && polling) {
+                    timer = setTimeout(checkStatus, 400);
+                }
+            } catch (error) {
+                console.error(error);
+                if (polling) {
+                    timer = setTimeout(checkStatus, 1500);
+                }
+            }
+        }
+
+        async function cancelDownload() {
+            if (!polling || cancelling) return;
+
+            cancelling = true;
+            elements.cancelBtn.disabled = true;
+            elements.cancelBtn.querySelector("span").textContent = "Cancelling...";
+
+            try {
+                const response = await fetch("/cancel_download", { method: "POST" });
+                const data = await response.json();
+                if (!response.ok || !data.success) {
+                    throw new Error(data.error || "Cancel failed");
+                }
+            } catch (error) {
+                cancelling = false;
+                elements.cancelBtn.disabled = false;
+                elements.cancelBtn.querySelector("span").textContent = "Cancel";
+                console.error(error);
+            }
+        }
+
+        // Restore active or completed download state if user navigates back
+        (function restoreInitialState() {
+            const initialStatus = {{ download_status | tojson }};
+            if (!initialStatus) return;
+
+            if (initialStatus.running) {
+                polling = true;
+                applyStatusUI(initialStatus);
+                checkStatus();
+            } else if (initialStatus.status && initialStatus.status !== "idle") {
+                applyStatusUI(initialStatus);
+            }
+        })();
+    </script>
 </body>
-
 </html>
