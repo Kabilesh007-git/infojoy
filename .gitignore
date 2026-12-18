@@ -53,3 +53,5 @@ downloads/
 *.db
 *.sqlite
 *.sqlite3
+flask_venv/
+tempCodeRunnerFile.py
