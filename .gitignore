@@ -9,6 +9,12 @@ venv/
 env/
 ENV/
 
+flask_venv/
+.venv/
+__pycache__/
+*.pyc
+tempCodeRunnerFile.py
+
 # Environment variables / secrets
 .env
 .env.*
