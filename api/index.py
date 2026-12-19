@@ -2,7 +2,6 @@ import base64
 import json
 import os
 import sys
-import time
 import traceback
 import zlib
 from datetime import datetime
@@ -36,7 +35,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from processing_unit import rg
-from downloader import MovieDownloader, get_download_folder, probe_download_url
+from downloader import MovieDownloader, get_download_folder
 
 
 # ============================================================
@@ -48,31 +47,22 @@ IS_VERCEL = (
     or os.getenv("VERCEL_ENV") is not None
 )
 
-_PUBLIC_STATIC = os.path.join(BASE_DIR, "public", "static")
-_STATIC_DIR = _PUBLIC_STATIC if os.path.isdir(_PUBLIC_STATIC) else os.path.join(BASE_DIR, "static")
+STATIC_DIR = os.path.join(BASE_DIR, "public", "static")
+if not os.path.isdir(STATIC_DIR):
+    STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 app = Flask(
     __name__,
     template_folder=os.path.join(BASE_DIR, "templates"),
-    static_folder=_STATIC_DIR,
+    static_folder=STATIC_DIR,
     static_url_path="/static",
 )
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "infojoy-cinema-session-secret")
 app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=IS_VERCEL,
-    SEND_FILE_MAX_AGE_DEFAULT=31536000,
+    SEND_FILE_MAX_AGE_DEFAULT=86400,
 )
-
-
-@app.after_request
-def _add_perf_headers(response):
-    path = request.path or ""
-    if path.startswith("/static/"):
-        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-    elif path in ("/download_status", "/status", "/health", "/probe_link"):
-        response.headers["Cache-Control"] = "no-store"
-    return response
 
 # Signed stateless serializer so Vercel serverless invocations share movie state
 _serializer = URLSafeTimedSerializer(app.secret_key, salt="infojoy-state-v1")
@@ -168,7 +158,6 @@ def _restore_stage1(token: str):
         return None
 
     data = rg(payload["m"], "360")
-    data.start_time = time.time()
     data.dow_pc = _YearStub(payload.get("y"))
     data.poster = payload.get("p")
     data.bg_poster = payload.get("b")
@@ -284,39 +273,20 @@ def health():
     })
 
 
+@app.route("/favicon.ico")
+def favicon():
+    icon_dir = os.path.join(STATIC_DIR, "images")
+    if os.path.isfile(os.path.join(icon_dir, "favicon.svg")):
+        return send_from_directory(icon_dir, "favicon.svg", mimetype="image/svg+xml")
+    return "", 204
+
+
 @app.route("/google270a3b9c6e96d6b4.html")
 def google_verification():
-    public_file = os.path.join(BASE_DIR, "public", "google270a3b9c6e96d6b4.html")
-    if os.path.isfile(public_file):
-        return send_from_directory(os.path.join(BASE_DIR, "public"), "google270a3b9c6e96d6b4.html")
+    public_dir = os.path.join(BASE_DIR, "public")
+    if os.path.isfile(os.path.join(public_dir, "google270a3b9c6e96d6b4.html")):
+        return send_from_directory(public_dir, "google270a3b9c6e96d6b4.html")
     return send_from_directory(BASE_DIR, "google270a3b9c6e96d6b4.html")
-
-
-@app.route("/probe_link", methods=["POST"])
-def probe_link():
-    """Fast single-trip probe to check final URL, real file size, Range support, and CORS."""
-    payload = request.get_json(silent=True) or request.form
-    url = (payload.get("url") or "").strip()
-    if not url:
-        return jsonify({"ok": False, "error": "URL is required"}), 400
-    try:
-        final_url, total_size, supports_ranges, content_type, cors_origin = probe_download_url(
-            url,
-            timeout=(5, 7),
-        )
-        return jsonify({
-            "ok": True,
-            "final_url": final_url,
-            "total_size": total_size,
-            "size_display": _format_file_size(total_size) if total_size > 0 else "",
-            "supports_ranges": supports_ranges,
-            "content_type": content_type,
-            "cors_allowed": bool(cors_origin),
-        })
-    except ValueError as e:
-        return jsonify({"ok": False, "error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"ok": False, "error": str(e)}), 502
 
 
 # ============================================================
@@ -327,12 +297,7 @@ def probe_link():
 def home():
     flashed = get_flashed_messages()
     msg = flashed[0] if flashed else request.args.get("error", "")
-    return render_template(
-        "index.html",
-        message=msg,
-        is_vercel=IS_VERCEL,
-        turbo_workers=MovieDownloader.DEFAULT_WORKERS,
-    )
+    return render_template("index.html", message=msg, is_vercel=IS_VERCEL)
 
 
 # ============================================================
@@ -569,7 +534,9 @@ def movie_details():
     token = request.args.get("t", "").strip()
     token_data = _decode_state(token) if token else None
 
+    details_token = ""
     if token_data and token_data.get("l"):
+        details_token = token
         movie_title = token_data.get("m") or "Movie"
         poster = token_data.get("p")
         bg_poster = token_data.get("b")
@@ -590,6 +557,14 @@ def movie_details():
         quality = getattr(data, "quality", "")
         final_link = getattr(data, "f_link", None)
         movie_title = details.get("Movie") or getattr(data, "movie_name", "Movie")
+        details_token = _serialize_details(
+            movie=movie_title,
+            quality=quality,
+            poster=poster,
+            bg_poster=bg_poster,
+            details=details,
+            final_link=final_link,
+        )
 
     with download_lock:
         status_snapshot = download_status.copy()
@@ -602,9 +577,9 @@ def movie_details():
         details=details,
         quality=quality,
         link=final_link,
+        details_token=details_token,
         download_status=status_snapshot,
         is_vercel=IS_VERCEL,
-        turbo_workers=MovieDownloader.DEFAULT_WORKERS,
     )
 
 
@@ -612,17 +587,17 @@ def movie_details():
 # RUN DOWNLOAD (Localhost / dedicated server only)
 # ============================================================
 
-def run_download():
-    global current_data
-
+def run_download(target_data=None):
     try:
         print()
         print("=" * 60)
         print("DOWNLOAD STARTED")
         print("=" * 60)
 
-        with data_lock:
-            data = current_data
+        data = target_data
+        if data is None:
+            with data_lock:
+                data = current_data
 
         if data is None:
             raise Exception("Movie data not found")
@@ -713,8 +688,21 @@ def start_download():
             "error": "Cloud/mobile mode uses Direct Download to save straight to your device."
         }), 200
 
+    payload = request.get_json(silent=True) or request.form or {}
+    details_token = str(payload.get("details_token") or "").strip()
+
     with data_lock:
         data = current_data
+
+    if (data is None or not getattr(data, "f_link", None)) and details_token:
+        token_data = _decode_state(details_token)
+        if token_data and token_data.get("l"):
+            restored = rg(token_data.get("m") or "movie", token_data.get("q") or "")
+            restored.details = token_data.get("d") or {}
+            restored.f_link = token_data.get("l")
+            restored.poster = token_data.get("p")
+            restored.bg_poster = token_data.get("b")
+            data = restored
 
     if data is None:
         return jsonify({
@@ -753,6 +741,7 @@ def start_download():
 
     thread = Thread(
         target=run_download,
+        args=(data,),
         daemon=True
     )
     thread.start()
@@ -884,5 +873,6 @@ if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
         port=5000,
-        debug=True
+        debug=True,
+        threaded=True,
     )

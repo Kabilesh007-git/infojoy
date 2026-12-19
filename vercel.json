@@ -11,15 +11,9 @@
       "headers": [
         {
           "key": "Cache-Control",
-          "value": "public, max-age=31536000, immutable"
+          "value": "public, max-age=86400, stale-while-revalidate=604800"
         }
       ]
-    }
-  ],
-  "rewrites": [
-    {
-      "source": "/((?!static/|google270a3b9c6e96d6b4\\.html$).*)",
-      "destination": "/api/index.py"
     }
   ]
 }

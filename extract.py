@@ -2,13 +2,13 @@ import json
 import re
 import threading
 import time
-from collections import OrderedDict
 from urllib.parse import quote, urljoin
 
 import requests
 from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 
+# Use lxml when available (5-10x faster than stdlib html.parser)
 try:
     import lxml  # noqa: F401
     _BS_PARSER = "lxml"
@@ -16,36 +16,35 @@ except ImportError:
     _BS_PARSER = "html.parser"
 
 
+def _make_soup(html):
+    return BeautifulSoup(html, _BS_PARSER)
+
+
 _RE_NON_ALNUM = re.compile(r"[^a-z0-9]")
 _RE_YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
-_RE_CLEAN_NOISE = re.compile(
-    r"\b(moviesda|tamil|hd|1080p|720p|480p|360p|4k|webrip|hdrip|dvdrip)\b",
-    re.IGNORECASE,
-)
-_RE_SEPARATORS = re.compile(r"[-_]+")
-_RE_WS = re.compile(r"\s+")
-_RE_PARENS_YEAR = re.compile(r"\(\d{4}\)")
 _RE_HEADER_BG = re.compile(
     r"div\.header\.large\.first\s*\{[^}]*background-image:\s*url\(['\"]?(.*?)['\"]?\)",
     re.DOTALL,
 )
 _RE_ANY_BG = re.compile(r"background-image:\s*url\(['\"]?(.*?)['\"]?\)")
 _RE_ISO_DUR = re.compile(r"PT(?:(\d+)H)?(?:(\d+)M)?")
-_RE_TMDB_FACE = re.compile(r"/t/p/w\d+_and_h\d+_face/")
+
+# Thread-local keep-alive sessions so TLS handshakes are reused across searches
+_thread_local = threading.local()
+
+# Bounded in-memory TTL cache for TMDB lookups
+_CACHE_LOCK = threading.Lock()
+_TMDB_SEARCH_CACHE = {}
+_TMDB_RESULT_CACHE = {}
+_CACHE_TTL = 3600  # 1 hour
+_MAX_CACHE_ENTRIES = 128
 
 
-# ======================================================
-# THREAD-LOCAL SHARED SESSION (reuses TCP/TLS keep-alive)
-# ======================================================
-
-_THREAD_LOCAL = threading.local()
-
-
-def _get_session():
-    session = getattr(_THREAD_LOCAL, "tmdb_session", None)
+def _get_tmdb_session():
+    session = getattr(_thread_local, "tmdb_session", None)
     if session is None:
         session = requests.Session()
-        adapter = HTTPAdapter(pool_connections=10, pool_maxsize=10)
+        adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8)
         session.mount("http://", adapter)
         session.mount("https://", adapter)
         # Keep default python-requests User-Agent so TMDB's browser JS gate (X-Gateway-Pass) is not triggered
@@ -54,41 +53,30 @@ def _get_session():
             "Accept-Language": "en-US,en;q=0.9",
             "Connection": "keep-alive",
         })
-        _THREAD_LOCAL.tmdb_session = session
+        _thread_local.tmdb_session = session
     return session
 
 
-# ======================================================
-# THREAD-SAFE TTL CACHE (speeds up repeat / warm lookups)
-# ======================================================
-
-_TMDB_CACHE_TTL = 1800  # 30 minutes
-_TMDB_CACHE_MAX = 256
-_TMDB_CACHE = OrderedDict()
-_TMDB_CACHE_LOCK = threading.Lock()
-
-
-def _tmdb_cache_get(key):
-    now = time.monotonic()
-    with _TMDB_CACHE_LOCK:
-        entry = _TMDB_CACHE.get(key)
+def _cache_get(cache, key):
+    now = time.time()
+    with _CACHE_LOCK:
+        entry = cache.get(key)
         if not entry:
             return None
         ts, value = entry
-        if now - ts > _TMDB_CACHE_TTL:
-            _TMDB_CACHE.pop(key, None)
+        if now - ts > _CACHE_TTL:
+            cache.pop(key, None)
             return None
-        _TMDB_CACHE.move_to_end(key)
         return value
 
 
-def _tmdb_cache_set(key, value):
-    now = time.monotonic()
-    with _TMDB_CACHE_LOCK:
-        _TMDB_CACHE[key] = (now, value)
-        _TMDB_CACHE.move_to_end(key)
-        while len(_TMDB_CACHE) > _TMDB_CACHE_MAX:
-            _TMDB_CACHE.popitem(last=False)
+def _cache_set(cache, key, value):
+    now = time.time()
+    with _CACHE_LOCK:
+        if len(cache) >= _MAX_CACHE_ENTRIES:
+            oldest_key = min(cache, key=lambda k: cache[k][0])
+            cache.pop(oldest_key, None)
+        cache[key] = (now, value)
 
 
 class ExtractBG:
@@ -108,13 +96,22 @@ class ExtractBG:
         self._card_poster = None
         self._search_cards = None
 
+    @property
+    def session(self):
+        return _get_tmdb_session()
+
     @staticmethod
     def _clean_movie_name(name):
-        cleaned = _RE_PARENS_YEAR.sub(" ", name)
-        cleaned = _RE_YEAR.sub(" ", cleaned)
-        cleaned = _RE_CLEAN_NOISE.sub(" ", cleaned)
-        cleaned = _RE_SEPARATORS.sub(" ", cleaned)
-        cleaned = _RE_WS.sub(" ", cleaned).strip()
+        cleaned = re.sub(r"\(\d{4}\)", " ", name)
+        cleaned = re.sub(r"\b(19|20)\d{2}\b", " ", cleaned)
+        cleaned = re.sub(
+            r"\b(moviesda|tamil|hd|1080p|720p|480p|360p|4k|webrip|hdrip|dvdrip)\b",
+            " ",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(r"[-_]+", " ", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
         return cleaned or name
 
     @staticmethod
@@ -127,18 +124,17 @@ class ExtractBG:
         return int(match.group(1)) if match else None
 
     def get_page(self, url):
-        session = _get_session()
         try:
-            response = session.get(url, timeout=(3.5, 5.5))
+            response = self.session.get(url, timeout=(3.5, 6.0))
             if response.status_code == 200:
                 return response.text
 
             # Retry once with curl UA if TMDB gateway challenges
             if response.status_code == 403:
-                retry = session.get(
+                retry = self.session.get(
                     url,
                     headers={"User-Agent": "curl/8.7.1", "Accept": "*/*"},
-                    timeout=(3.5, 5.5),
+                    timeout=(3.5, 6.0),
                 )
                 if retry.status_code == 200:
                     return retry.text
@@ -202,7 +198,11 @@ class ExtractBG:
 
         card_poster = self._extract_img_url(img)
         if card_poster:
-            card_poster = _RE_TMDB_FACE.sub("/t/p/w500/", card_poster)
+            card_poster = re.sub(
+                r"/t/p/w\d+_and_h\d+_face/",
+                "/t/p/w500/",
+                card_poster,
+            )
 
         overview_el = card.select_one("p")
         overview = overview_el.get_text(" ", strip=True) if overview_el else ""
@@ -216,24 +216,14 @@ class ExtractBG:
             "overview": overview,
         }
 
-    def has_good_match(self, title, year=None):
-        """Check whether already-prefetched search cards strongly match a title."""
-        if not self._search_cards:
-            return False
-        expected_name = self.normalize(self._clean_movie_name(title))
-        expected_year = self._extract_year_int(year or self.year)
-        if not expected_name:
-            return False
-
-        for item in self._search_cards:
-            norm_titles = [self.normalize(t) for t in item["titles"]]
-            exact = expected_name in norm_titles
-            if exact and (not expected_year or item["year"] == expected_year):
-                return True
-        return False
-
     def prefetch_search(self):
         """Fetch and parse TMDB search results (can run before year is known)."""
+        cache_key = self.normalize(self.movie_name)
+        cached = _cache_get(_TMDB_SEARCH_CACHE, cache_key)
+        if cached is not None:
+            self._search_cards = cached
+            return cached
+
         search_query = quote(self.movie_name)
         search_url = f"{self.base_url}/search/movie?query={search_query}"
 
@@ -242,7 +232,7 @@ class ExtractBG:
             self._search_cards = []
             return []
 
-        soup = BeautifulSoup(html, _BS_PARSER)
+        soup = _make_soup(html)
         movie_results = soup.find("div", id="movie_results") or soup
 
         cards = movie_results.select("div.media-card-list > div[data-object-id]")
@@ -252,6 +242,8 @@ class ExtractBG:
         self._search_cards = [
             c for c in (self._parse_card(card) for card in cards[:12]) if c
         ]
+        if self._search_cards:
+            _cache_set(_TMDB_SEARCH_CACHE, cache_key, self._search_cards)
         return self._search_cards
 
     def _select_card(self, parsed_cards, year=None):
@@ -301,13 +293,13 @@ class ExtractBG:
         if year is not None:
             self.year = str(year).strip()
 
-        cache_key = (self.normalize(self.movie_name), self._extract_year_int(self.year))
-        cached = _tmdb_cache_get(cache_key)
-        if cached is not None:
-            self.movie_url = cached["movie_url"]
-            self.poster = cached["poster"]
-            self.bg_poster = cached["bg_poster"]
-            self.info = dict(cached["info"])
+        result_key = (self.normalize(self.movie_name), str(self.year or ""))
+        cached_result = _cache_get(_TMDB_RESULT_CACHE, result_key)
+        if cached_result is not None:
+            self.movie_url = cached_result["movie_url"]
+            self.poster = cached_result["poster"]
+            self.bg_poster = cached_result["bg_poster"]
+            self.info = dict(cached_result["info"])
             return bool(self.poster or self.bg_poster)
 
         parsed_cards = (
@@ -333,25 +325,17 @@ class ExtractBG:
         if not self.poster and self._card_poster:
             self.poster = self._card_poster
 
-        if self.poster or self.bg_poster:
-            _tmdb_cache_set(cache_key, {
+        ok = bool(self.poster or self.bg_poster)
+        if ok:
+            _cache_set(_TMDB_RESULT_CACHE, result_key, {
                 "movie_url": self.movie_url,
                 "poster": self.poster,
                 "bg_poster": self.bg_poster,
                 "info": dict(self.info),
             })
-
-        return bool(self.poster or self.bg_poster)
+        return ok
 
     def stage_one(self):
-        cache_key = (self.normalize(self.movie_name), self._extract_year_int(self.year))
-        cached = _tmdb_cache_get(cache_key)
-        if cached is not None:
-            self.movie_url = cached["movie_url"]
-            self.poster = cached["poster"]
-            self.bg_poster = cached["bg_poster"]
-            self.info = dict(cached["info"])
-            return bool(self.poster or self.bg_poster)
         self.prefetch_search()
         return self.resolve(self.year)
 
@@ -365,7 +349,7 @@ class ExtractBG:
             self.bg_poster = urljoin(self.base_url, style_match.group(1).strip())
             break
 
-        soup = BeautifulSoup(html, _BS_PARSER)
+        soup = _make_soup(html)
 
         # POSTER
         poster_img = (

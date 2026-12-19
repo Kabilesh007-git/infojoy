@@ -1,13 +1,12 @@
 [project]
-name = "infojoy-movie-app"
+name = "infojoy"
 version = "1.0.0"
-description = "INFOJOY movie discovery and high-speed downloader web app"
+description = "INFOJOY — Fast movie discovery and multi-stream downloader"
 requires-python = ">=3.12"
 dependencies = [
     "flask>=3.0.0",
     "requests>=2.31.0",
     "beautifulsoup4>=4.12.0",
     "aiohttp>=3.9.0",
-    "lxml>=5.2.0",
-    "itsdangerous>=2.2.0",
+    "lxml>=5.0.0",
 ]

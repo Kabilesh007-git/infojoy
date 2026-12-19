@@ -182,7 +182,7 @@
                                 <span id="statusBadgeText">READY</span>
                             </div>
                             <h2 id="downloadTitle">{% if is_vercel %}Ready for Web Download{% else %}Ready for Turbo Download{% endif %}</h2>
-                            <span class="mode-text" id="downloadMode">{% if is_vercel %}Smart streaming / instant direct download to your device{% else %}{{ turbo_workers }}-stream adaptive work-stealing downloader{% endif %}</span>
+                            <span class="mode-text" id="downloadMode">{% if is_vercel %}In-page streaming download directly to your device{% else %}Multi-stream accelerated downloader{% endif %}</span>
                         </div>
 
                         <div class="percentage-box">
@@ -302,6 +302,7 @@
         const MOVIE_DOWNLOAD_URL = {{ (link or '') | tojson }};
         const RAW_MOVIE_NAME = {{ (movie or 'movie') | tojson }};
         const RAW_QUALITY = {{ (quality or '') | tojson }};
+        const DETAILS_TOKEN = {{ (details_token or '') | tojson }};
         const toastEl = document.getElementById("toast");
         let toastTimer = null;
 
@@ -359,48 +360,6 @@
         let timer = null;
         let webAbortController = null;
         let webDownloading = false;
-        let probedMeta = null;
-
-        // Pre-probe the link in the background on Vercel/web mode so clicks start instantaneously
-        (async function prefetchProbe() {
-            if (!IS_VERCEL || !MOVIE_DOWNLOAD_URL) return;
-            try {
-                const res = await fetch("/probe_link", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ url: MOVIE_DOWNLOAD_URL })
-                });
-                const data = await res.json();
-                if (data && data.ok) {
-                    probedMeta = data;
-                    if (data.final_url) {
-                        const directBtn = document.getElementById("directFallbackBtn");
-                        if (directBtn) directBtn.href = data.final_url;
-                    }
-                    if (data.size_display && elements.mode && !webDownloading) {
-                        const modeHint = data.cors_allowed && data.supports_ranges
-                            ? `Turbo web stream ready (${data.size_display} • multi-range)`
-                            : data.cors_allowed
-                                ? `Web stream ready (${data.size_display})`
-                                : `Direct fast download ready (${data.size_display})`;
-                        elements.mode.textContent = modeHint;
-                    }
-                }
-            } catch (_) {}
-        })();
-
-        function triggerDirectBrowserDownload(url) {
-            const target = url || MOVIE_DOWNLOAD_URL;
-            if (!target) return;
-            const a = document.createElement("a");
-            a.href = target;
-            a.target = "_blank";
-            a.rel = "noopener noreferrer";
-            a.download = getSuggestedFilename();
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-        }
 
         function getSuggestedFilename() {
             let name = String(RAW_MOVIE_NAME || "movie").trim();
@@ -430,55 +389,12 @@
                 return;
             }
 
-            const targetUrl = (probedMeta && probedMeta.final_url) ? probedMeta.final_url : MOVIE_DOWNLOAD_URL;
-            const suggestedName = getSuggestedFilename();
-
-            // If pre-probe confirmed CORS is blocked, hand straight off to the browser's native C++ downloader
-            if (probedMeta && probedMeta.ok && probedMeta.cors_allowed === false) {
-                triggerDirectBrowserDownload(targetUrl);
-                applyStatusUI({
-                    status: "completed",
-                    running: false,
-                    mode: "Handed off to browser's native fast downloader",
-                    percentage: 100,
-                    downloaded: (probedMeta.total_size || 0) / (1024 * 1024),
-                    total: (probedMeta.total_size || 0) / (1024 * 1024),
-                    speed: 0,
-                    elapsed: "00:00",
-                    eta: "00:00",
-                    filename: ""
-                });
-                setFeedback("Started directly in your browser's download manager for maximum speed and resume support.", "success");
-                return;
-            }
-
-            const supportsSavePicker = typeof window.showSaveFilePicker === "function";
-            let fileHandle = null;
-            let writable = null;
-
-            // CRITICAL: Invoke showSaveFilePicker synchronously on user gesture BEFORE any fetch() await
-            if (supportsSavePicker) {
-                try {
-                    fileHandle = await window.showSaveFilePicker({
-                        suggestedName,
-                        types: [{
-                            description: "MP4 Video",
-                            accept: { "video/mp4": [".mp4"] }
-                        }]
-                    });
-                    writable = await fileHandle.createWritable();
-                } catch (pickerErr) {
-                    if (pickerErr && pickerErr.name === "AbortError") {
-                        return;
-                    }
-                    fileHandle = null;
-                    writable = null;
-                }
-            }
-
             webDownloading = true;
             cancelling = false;
             webAbortController = new AbortController();
+
+            const suggestedName = getSuggestedFilename();
+            const supportsSavePicker = typeof window.showSaveFilePicker === "function";
 
             setFeedback("", "");
             if (elements.saveFileBtn) elements.saveFileBtn.style.display = "none";
@@ -491,74 +407,137 @@
             elements.cancelBtn.disabled = false;
             elements.cancelBtn.querySelector("span").textContent = "Cancel";
 
+            let writable = null;
+            let reader = null;
+            let fileHandle = null;
+
+            // Open Save Picker immediately while user-gesture activation is still active (fixes Chrome/Edge fallback bug)
+            if (supportsSavePicker) {
+                try {
+                    fileHandle = await window.showSaveFilePicker({
+                        suggestedName,
+                        types: [{
+                            description: "MP4 Video",
+                            accept: { "video/mp4": [".mp4"] }
+                        }]
+                    });
+                    writable = await fileHandle.createWritable();
+                } catch (pickerErr) {
+                    if (pickerErr && pickerErr.name === "AbortError") {
+                        webDownloading = false;
+                        webAbortController = null;
+                        applyStatusUI({
+                            status: "cancelled",
+                            running: false,
+                            mode: "In-page streaming download directly to your device",
+                            percentage: 0,
+                            downloaded: 0,
+                            total: 0,
+                            speed: 0,
+                            elapsed: "00:00",
+                            eta: "00:00"
+                        });
+                        return;
+                    }
+                    fileHandle = null;
+                    writable = null;
+                }
+            }
+
             applyStatusUI({
                 status: "connecting",
                 running: true,
-                mode: "Connecting to media server...",
+                mode: "Probing media server for multi-stream turbo...",
                 percentage: 0,
                 downloaded: 0,
-                total: (probedMeta && probedMeta.total_size) ? probedMeta.total_size / (1024 * 1024) : 0,
+                total: 0,
                 speed: 0,
                 elapsed: "00:00",
                 eta: "00:00"
             });
 
-            let reader = null;
             const startedAt = performance.now();
             const samples = [];
             let receivedBytes = 0;
-            let totalBytes = (probedMeta && probedMeta.total_size) ? probedMeta.total_size : 0;
-            const canParallelRange = Boolean(
-                writable &&
-                probedMeta &&
-                probedMeta.supports_ranges &&
-                totalBytes >= 2 * 1024 * 1024
-            );
+            let totalBytes = 0;
 
             try {
-                // FAST PATH: 6-stream parallel HTTP Range download straight to disk
-                if (canParallelRange) {
-                    const WORKERS = Math.min(6, Math.max(2, Math.floor(totalBytes / (4 * 1024 * 1024)) || 2));
-                    const segSize = Math.ceil(totalBytes / WORKERS);
-                    const streamStart = performance.now();
-                    let lastUiUpdate = 0;
-                    let writeChain = Promise.resolve();
-
-                    const queueWrite = (position, data) => {
-                        writeChain = writeChain.then(() => writable.write({ type: "write", position, data }));
-                        return writeChain;
-                    };
-
-                    const updateUi = (force = false) => {
-                        const now = performance.now();
-                        samples.push([now, receivedBytes]);
-                        while (samples.length > 2 && now - samples[0][0] > 1800) samples.shift();
-                        if (!force && now - lastUiUpdate < 160) return;
-                        lastUiUpdate = now;
-                        const elapsedSec = Math.max((now - streamStart) / 1000, 0.001);
-                        let speedBps = receivedBytes / elapsedSec;
-                        if (samples.length >= 2 && now - samples[0][0] >= 120) {
-                            speedBps = Math.max(0, (receivedBytes - samples[0][1]) / ((now - samples[0][0]) / 1000));
-                        }
-                        const pct = Math.min((receivedBytes / totalBytes) * 100, 100);
-                        const etaSec = speedBps > 0 ? (totalBytes - receivedBytes) / speedBps : 0;
-                        applyStatusUI({
-                            status: "downloading",
-                            running: true,
-                            mode: `Web Turbo (${WORKERS}x parallel streams → disk)`,
-                            percentage: pct,
-                            downloaded: receivedBytes / (1024 * 1024),
-                            total: totalBytes / (1024 * 1024),
-                            speed: speedBps / (1024 * 1024),
-                            elapsed: formatDuration((now - startedAt) / 1000),
-                            eta: formatDuration(etaSec)
+                // Fast parallel Range probe when direct-to-disk writable is available
+                let supportsRanges = false;
+                if (writable) {
+                    try {
+                        const probeResp = await fetch(MOVIE_DOWNLOAD_URL, {
+                            method: "GET",
+                            headers: { Range: "bytes=0-0" },
+                            signal: webAbortController.signal,
+                            mode: "cors",
+                            credentials: "omit"
                         });
+                        const probeType = (probeResp.headers.get("Content-Type") || "").toLowerCase();
+                        if (probeType.includes("text/html")) {
+                            throw new Error("The server returned a web page instead of a video file.");
+                        }
+                        if (probeResp.status === 206) {
+                            supportsRanges = true;
+                            const cr = probeResp.headers.get("Content-Range") || "";
+                            const slashIdx = cr.lastIndexOf("/");
+                            if (slashIdx !== -1) {
+                                const totalPart = cr.slice(slashIdx + 1).trim();
+                                if (/^\d+$/.test(totalPart)) totalBytes = parseInt(totalPart, 10);
+                            }
+                        } else if (probeResp.ok) {
+                            const cl = probeResp.headers.get("Content-Length");
+                            if (cl && /^\d+$/.test(cl.trim())) totalBytes = parseInt(cl.trim(), 10);
+                        }
+                        if (probeResp.body && typeof probeResp.body.cancel === "function") {
+                            probeResp.body.cancel().catch(() => {});
+                        }
+                    } catch (probeErr) {
+                        if (probeErr && probeErr.name === "AbortError") throw probeErr;
+                        // Re-throw HTML error, otherwise let single-stream fetch handle CORS/fallback
+                        if (probeErr && probeErr.message && probeErr.message.includes("web page")) throw probeErr;
+                    }
+                }
+
+                // Multi-stream parallel Web Turbo (6x concurrent Range streams directly to disk)
+                const WEB_MULTIPART_MIN = 4 * 1024 * 1024;
+                if (writable && supportsRanges && totalBytes >= WEB_MULTIPART_MIN) {
+                    const workerCount = Math.min(6, Math.max(2, Math.floor(totalBytes / (4 * 1024 * 1024))));
+                    const segmentSize = 4 * 1024 * 1024;
+                    const segments = [];
+                    for (let off = 0; off < totalBytes; off += segmentSize) {
+                        segments.push([off, Math.min(totalBytes - 1, off + segmentSize - 1)]);
+                    }
+
+                    let segIdx = 0;
+                    let writeChain = Promise.resolve();
+                    let writeError = null;
+                    let pendingWrites = 0;
+                    let lastUiUpdate = 0;
+                    const streamStart = performance.now();
+                    const modeLabel = `Web Turbo (${workerCount}x streams)`;
+
+                    const queueDiskWrite = async (writePos, slice) => {
+                        if (writeError) throw writeError;
+                        pendingWrites++;
+                        writeChain = writeChain.then(
+                            () => writable.write({ type: "write", position: writePos, data: slice })
+                        ).catch((wErr) => {
+                            if (!writeError) writeError = wErr;
+                            throw wErr;
+                        }).finally(() => {
+                            pendingWrites--;
+                        });
+                        // Keep network readers flowing while bounding queued memory
+                        if (pendingWrites >= 16) {
+                            await writeChain;
+                        }
                     };
 
                     applyStatusUI({
                         status: "downloading",
                         running: true,
-                        mode: `Web Turbo (${WORKERS}x parallel streams → disk)`,
+                        mode: modeLabel,
                         percentage: 0,
                         downloaded: 0,
                         total: totalBytes / (1024 * 1024),
@@ -567,56 +546,100 @@
                         eta: "00:00"
                     });
 
-                    const tasks = [];
-                    for (let i = 0; i < WORKERS; i++) {
-                        const start = i * segSize;
-                        if (start >= totalBytes) break;
-                        const end = Math.min(totalBytes - 1, start + segSize - 1);
-                        tasks.push((async () => {
-                            const r = await fetch(targetUrl, {
-                                method: "GET",
-                                headers: { Range: `bytes=${start}-${end}` },
-                                signal: webAbortController.signal,
-                                mode: "cors",
-                                credentials: "omit"
-                            });
-                            if (r.status !== 206 && !(start === 0 && r.status === 200)) {
-                                throw new Error(`Server returned HTTP ${r.status} for range stream`);
-                            }
-                            const segReader = r.body.getReader();
-                            let pos = start;
-                            while (true) {
-                                const { done, value } = await segReader.read();
-                                if (done) break;
-                                if (!value || !value.byteLength) continue;
-                                const remaining = (end - pos) + 1;
-                                const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
-                                await queueWrite(pos, slice);
-                                pos += slice.byteLength;
-                                receivedBytes += slice.byteLength;
-                                updateUi();
-                                if (pos > end) break;
-                            }
-                        })());
-                    }
+                    const updateTelemetry = (force) => {
+                        const now = performance.now();
+                        samples.push([now, receivedBytes]);
+                        while (samples.length > 2 && now - samples[0][0] > 1800) samples.shift();
+                        if (!force && now - lastUiUpdate < 160) return;
+                        const elapsedSec = Math.max((now - streamStart) / 1000, 0.001);
+                        let speedBps = receivedBytes / elapsedSec;
+                        if (samples.length >= 2 && now - samples[0][0] >= 120) {
+                            speedBps = Math.max(0, (receivedBytes - samples[0][1]) / ((now - samples[0][0]) / 1000));
+                        }
+                        const pct = Math.min((receivedBytes / totalBytes) * 100, 100);
+                        const etaSec = speedBps > 0 ? Math.max(0, totalBytes - receivedBytes) / speedBps : 0;
+                        applyStatusUI({
+                            status: "downloading",
+                            running: true,
+                            mode: modeLabel,
+                            percentage: pct,
+                            downloaded: receivedBytes / (1024 * 1024),
+                            total: totalBytes / (1024 * 1024),
+                            speed: speedBps / (1024 * 1024),
+                            elapsed: formatDuration((now - startedAt) / 1000),
+                            eta: formatDuration(etaSec)
+                        });
+                        lastUiUpdate = now;
+                    };
 
-                    await Promise.all(tasks);
+                    const runWorker = async () => {
+                        while (true) {
+                            if (webAbortController.signal.aborted) return;
+                            const idx = segIdx++;
+                            if (idx >= segments.length) return;
+                            const [segStart, segEnd] = segments[idx];
+                            let cursor = segStart;
+                            let attempts = 0;
+
+                            while (cursor <= segEnd) {
+                                if (webAbortController.signal.aborted) return;
+                                try {
+                                    const segResp = await fetch(MOVIE_DOWNLOAD_URL, {
+                                        method: "GET",
+                                        headers: { Range: `bytes=${cursor}-${segEnd}` },
+                                        signal: webAbortController.signal,
+                                        mode: "cors",
+                                        credentials: "omit"
+                                    });
+                                    if (segResp.status !== 206) {
+                                        throw new Error(`HTTP ${segResp.status}`);
+                                    }
+                                    const segReader = segResp.body.getReader();
+                                    while (true) {
+                                        const { done, value } = await segReader.read();
+                                        if (done) break;
+                                        if (!value || value.byteLength === 0) continue;
+                                        const remaining = (segEnd - cursor) + 1;
+                                        const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+                                        const writePos = cursor;
+                                        cursor += slice.byteLength;
+                                        receivedBytes += slice.byteLength;
+
+                                        await queueDiskWrite(writePos, slice);
+                                        updateTelemetry(false);
+                                        if (cursor > segEnd) break;
+                                    }
+                                    if (cursor <= segEnd) throw new Error("Incomplete segment");
+                                } catch (segErr) {
+                                    if (webAbortController.signal.aborted || (segErr && segErr.name === "AbortError")) {
+                                        throw segErr;
+                                    }
+                                    attempts++;
+                                    if (attempts >= 3) throw segErr;
+                                    await new Promise(r => setTimeout(r, 300 * attempts));
+                                }
+                            }
+                        }
+                    };
+
+                    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
                     await writeChain;
+                    if (writeError) throw writeError;
                     await writable.close();
                     writable = null;
-                    updateUi(true);
 
                     const totalSec = Math.max((performance.now() - startedAt) / 1000, 0.001);
+                    const avgSpeedMb = (receivedBytes / totalSec) / (1024 * 1024);
                     webDownloading = false;
                     webAbortController = null;
                     applyStatusUI({
                         status: "completed",
                         running: false,
-                        mode: `Web Turbo complete (${WORKERS}x streams)`,
+                        mode: modeLabel,
                         percentage: 100,
                         downloaded: receivedBytes / (1024 * 1024),
                         total: totalBytes / (1024 * 1024),
-                        speed: (receivedBytes / totalSec) / (1024 * 1024),
+                        speed: avgSpeedMb,
                         elapsed: formatDuration(totalSec),
                         eta: "00:00",
                         filename: suggestedName
@@ -624,8 +647,8 @@
                     return;
                 }
 
-                // STANDARD STREAMING PATH
-                const response = await fetch(targetUrl, {
+                // Single-stream fallback
+                const response = await fetch(MOVIE_DOWNLOAD_URL, {
                     method: "GET",
                     signal: webAbortController.signal,
                     mode: "cors",
@@ -650,26 +673,24 @@
                     totalBytes = parseInt(clHeader.trim(), 10);
                 }
 
-                const MAX_BLOB_BYTES = 500 * 1024 * 1024;
+                const MAX_BLOB_BYTES = 500 * 1024 * 1024; // 500 MB safety cap for in-memory Blob fallback
                 const chunks = [];
 
                 if (!writable && totalBytes > MAX_BLOB_BYTES) {
                     webAbortController.abort();
                     webDownloading = false;
-                    triggerDirectBrowserDownload(targetUrl);
                     applyStatusUI({
-                        status: "completed",
+                        status: "error",
                         running: false,
-                        mode: "Handed off to browser's native fast downloader",
-                        percentage: 100,
+                        mode: "Direct browser stream unavailable for huge files",
+                        percentage: 0,
                         downloaded: 0,
                         total: totalBytes / (1024 * 1024),
                         speed: 0,
                         elapsed: "00:00",
                         eta: "00:00",
-                        filename: ""
+                        error: "This file is too large to buffer in browser memory without file picker access. Use the Direct Link button to save it straight to your device."
                     });
-                    setFeedback("Large file handed off to your browser's native download manager (no RAM limit).", "success");
                     return;
                 }
 
@@ -707,7 +728,7 @@
                         samples.shift();
                     }
 
-                    if (now - lastUiUpdate >= 160) {
+                    if (now - lastUiUpdate >= 180) {
                         const elapsedSec = Math.max((now - streamStart) / 1000, 0.001);
                         let speedBps = receivedBytes / elapsedSec;
                         if (samples.length >= 2 && now - samples[0][0] >= 120) {
@@ -781,7 +802,7 @@
                     applyStatusUI({
                         status: "cancelled",
                         running: false,
-                        mode: "Smart streaming / instant direct download to your device",
+                        mode: "In-page streaming download directly to your device",
                         percentage: 0,
                         downloaded: 0,
                         total: 0,
@@ -793,35 +814,21 @@
                 }
 
                 const isCorsOrNetwork = err instanceof TypeError;
-                if (isCorsOrNetwork) {
-                    triggerDirectBrowserDownload(targetUrl);
-                    applyStatusUI({
-                        status: "completed",
-                        running: false,
-                        mode: "Handed off to browser's native fast downloader",
-                        percentage: 100,
-                        downloaded: 0,
-                        total: totalBytes / (1024 * 1024),
-                        speed: 0,
-                        elapsed: formatDuration((performance.now() - startedAt) / 1000),
-                        eta: "00:00",
-                        filename: ""
-                    });
-                    setFeedback("Media server blocks in-page CORS, so we opened the direct download straight in your browser.", "success");
-                    return;
-                }
+                const message = isCorsOrNetwork
+                    ? "This media server blocks in-page web downloads (CORS). Click 'Direct Link' to download through your browser."
+                    : (err && err.message ? err.message : "Web download failed.");
 
                 applyStatusUI({
                     status: "error",
                     running: false,
-                    mode: "Web stream failed",
+                    mode: "Web stream blocked or failed",
                     percentage: 0,
                     downloaded: receivedBytes / (1024 * 1024),
                     total: totalBytes / (1024 * 1024),
                     speed: 0,
                     elapsed: formatDuration((performance.now() - startedAt) / 1000),
                     eta: "00:00",
-                    error: (err && err.message ? err.message : "Web download failed.") + " Try the Direct Link button."
+                    error: message
                 });
             }
         }
@@ -1009,7 +1016,11 @@
             elements.percentage.textContent = "0.00%";
 
             try {
-                const response = await fetch("/start_download", { method: "POST" });
+                const response = await fetch("/start_download", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ details_token: DETAILS_TOKEN || "" })
+                });
                 const text = await response.text();
                 let data;
                 try {
