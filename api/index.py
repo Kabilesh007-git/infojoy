@@ -66,7 +66,7 @@ STATE_MAX_AGE = 60 * 60 * 4  # 4 hours
 def _encode_state(payload: dict) -> str:
     """Compress and cryptographically sign a JSON-serializable state dict."""
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    compressed = base64.urlsafe_b64encode(zlib.compress(raw, level=6)).decode("ascii")
+    compressed = base64.urlsafe_b64encode(zlib.compress(raw, level=3)).decode("ascii")
     return _serializer.dumps(compressed)
 
 
@@ -468,12 +468,7 @@ def select_quality():
     final_link = getattr(data, "f_link", None)
     movie_title = details.get("Movie") or getattr(data, "movie_name", movie)
 
-    print("--------------------------------")
-    print("Final Link:", final_link)
-    print("Poster:", poster)
-    print("Background:", bg_poster)
-    print("Details:", details)
-    print("--------------------------------")
+    print("Movie:", movie_title, "| Quality:", quality, "| Final Link:", final_link)
 
     if not ok or not final_link:
         msg = "Final download link could not be resolved for this movie."
@@ -831,5 +826,6 @@ if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
         port=5000,
-        debug=True
+        debug=True,
+        threaded=True,
     )

@@ -453,7 +453,24 @@
                 }
 
                 const MAX_BLOB_BYTES = 500 * 1024 * 1024; // 500 MB safety cap for in-memory Blob fallback
+                const WRITE_FLUSH_BYTES = 4 * 1024 * 1024; // 4 MB coalesced disk write buffer
                 const chunks = [];
+                let writeBuffer = [];
+                let writeBufferBytes = 0;
+                let usedWritable = false;
+
+                async function flushWriteBuffer() {
+                    if (!writable || writeBufferBytes === 0) return;
+                    const merged = new Uint8Array(writeBufferBytes);
+                    let offset = 0;
+                    for (let i = 0; i < writeBuffer.length; i++) {
+                        merged.set(writeBuffer[i], offset);
+                        offset += writeBuffer[i].byteLength;
+                    }
+                    writeBuffer = [];
+                    writeBufferBytes = 0;
+                    await writable.write(merged);
+                }
 
                 if (supportsSavePicker) {
                     try {
@@ -465,6 +482,7 @@
                             }]
                         });
                         writable = await fileHandle.createWritable();
+                        usedWritable = true;
                     } catch (pickerErr) {
                         if (pickerErr && pickerErr.name === "AbortError") {
                             webAbortController.abort();
@@ -473,6 +491,7 @@
                         // If user activation expired or picker failed, fall through to Blob check
                         fileHandle = null;
                         writable = null;
+                        usedWritable = false;
                     }
                 }
 
@@ -516,7 +535,11 @@
                     if (!value || value.byteLength === 0) continue;
 
                     if (writable) {
-                        await writable.write(value);
+                        writeBuffer.push(value);
+                        writeBufferBytes += value.byteLength;
+                        if (writeBufferBytes >= WRITE_FLUSH_BYTES) {
+                            await flushWriteBuffer();
+                        }
                     } else {
                         chunks.push(value);
                     }
@@ -556,6 +579,7 @@
                 const avgSpeedMb = (receivedBytes / totalSec) / (1024 * 1024);
 
                 if (writable) {
+                    await flushWriteBuffer();
                     await writable.close();
                     writable = null;
                 } else {
@@ -575,7 +599,7 @@
                 applyStatusUI({
                     status: "completed",
                     running: false,
-                    mode: writable ? "Web Stream (direct to disk)" : "Web Stream complete",
+                    mode: usedWritable ? "Web Stream (direct to disk)" : "Web Stream complete",
                     percentage: 100,
                     downloaded: receivedBytes / (1024 * 1024),
                     total: (totalBytes || receivedBytes) / (1024 * 1024),
