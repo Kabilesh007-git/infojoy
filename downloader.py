@@ -1,37 +1,54 @@
 import os
-import sys
-import time
-import queue
+import socket
 import tempfile
 import threading
-import requests
-from requests.adapters import HTTPAdapter
+import time
 from urllib.parse import urlparse
 
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection
 
-def _mark_file_sparse(file_obj):
-    """Mark a newly created file sparse on Windows NTFS to avoid zero-fill stalls on random writes."""
-    if sys.platform != "win32":
-        return
+
+class _RangeIgnoredError(Exception):
+    """Raised when a server ignores Range headers and returns HTTP 200 for a partial request."""
+
+
+def _build_socket_options():
+    """Enable TCP_NODELAY and a larger receive buffer for high-throughput downloads."""
+    options = list(HTTPConnection.default_socket_options)
+    options.append((socket.IPPROTO_TCP, socket.TCP_NODELAY, 1))
+    if hasattr(socket, "SO_RCVBUF"):
+        options.append((socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024))
+    return options
+
+
+class _TurboHTTPAdapter(HTTPAdapter):
+    """HTTPAdapter tuned with larger socket receive buffers and TCP_NODELAY."""
+
+    def __init__(self, *args, use_turbo_sockets=True, **kwargs):
+        self._use_turbo_sockets = use_turbo_sockets
+        super().__init__(*args, **kwargs)
+
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        if self._use_turbo_sockets:
+            pool_kwargs["socket_options"] = _build_socket_options()
+        return super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
+
+
+def _create_tuned_session(pool_size=4):
+    session = requests.Session()
     try:
-        import ctypes
-        import msvcrt
-
-        FSCTL_SET_SPARSE = 0x000900C4
-        handle = msvcrt.get_osfhandle(file_obj.fileno())
-        bytes_returned = ctypes.c_ulong(0)
-        ctypes.windll.kernel32.DeviceIoControl(
-            handle,
-            FSCTL_SET_SPARSE,
-            None,
-            0,
-            None,
-            0,
-            ctypes.byref(bytes_returned),
-            None,
+        adapter = _TurboHTTPAdapter(
+            pool_connections=pool_size,
+            pool_maxsize=pool_size,
+            use_turbo_sockets=True,
         )
     except Exception:
-        pass
+        adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    return session
 
 
 def get_download_folder():
@@ -66,27 +83,153 @@ def get_download_folder():
     raise PermissionError("No writable download directory available")
 
 
-class _RangeIgnoredError(Exception):
-    """Raised when a server ignores HTTP Range requests during multipart download."""
+def default_download_headers(url):
+    parsed = urlparse(url or "")
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/142.0.0.0 Safari/537.36"
+        ),
+        "Accept": "*/*",
+        "Accept-Encoding": "identity",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Connection": "keep-alive",
+    }
+    if parsed.scheme and parsed.netloc:
+        headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}/"
+    return headers
+
+
+def validate_download_url(url):
+    if not url:
+        raise ValueError("Download URL is missing")
+
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Invalid download URL scheme")
+
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        raise ValueError("Download URL hostname is missing")
+
+    blocked_hosts = {
+        "169.254.169.254",
+        "metadata.google.internal",
+        "metadata.goog",
+    }
+    if hostname in blocked_hosts:
+        raise ValueError("Download host is blocked")
+
+
+def probe_download_url(url, session=None, timeout=(6, 10)):
+    """
+    Fast single-round-trip probe using Range: bytes=0-0 (HEAD fallback).
+    Returns (final_url, total_size, supports_ranges, content_type, cors_origin).
+    """
+    validate_download_url(url)
+    own_session = session is None
+    sess = session or _create_tuned_session(pool_size=2)
+    final_url = url
+    total_size = 0
+    supports_ranges = False
+    content_type = ""
+    cors_origin = ""
+
+    try:
+        # 1) Single-trip Range GET probe (works even when servers block HEAD)
+        probe_headers = default_download_headers(url)
+        probe_headers["Range"] = "bytes=0-0"
+        try:
+            with sess.get(
+                url,
+                headers=probe_headers,
+                stream=True,
+                allow_redirects=True,
+                timeout=timeout,
+            ) as resp:
+                final_url = resp.url or url
+                content_type = resp.headers.get("Content-Type", "").lower()
+                cors_origin = resp.headers.get("Access-Control-Allow-Origin", "")
+                if "text/html" in content_type:
+                    raise ValueError("The server returned an HTML page instead of a video file.")
+
+                if resp.status_code == 206:
+                    supports_ranges = True
+                    cr = resp.headers.get("Content-Range", "")
+                    if "/" in cr:
+                        total_part = cr.rsplit("/", 1)[-1].strip()
+                        if total_part.isdigit():
+                            total_size = int(total_part)
+                elif resp.status_code == 200:
+                    cl = resp.headers.get("Content-Length")
+                    if cl and cl.isdigit():
+                        total_size = int(cl)
+                    accept_ranges = resp.headers.get("Accept-Ranges", "").lower()
+                    supports_ranges = "bytes" in accept_ranges
+                elif resp.status_code == 416:
+                    # Empty file or range rejected; inspect via HEAD below
+                    pass
+                else:
+                    resp.raise_for_status()
+        except ValueError:
+            raise
+        except requests.RequestException:
+            pass
+
+        # 2) HEAD fallback only if Range probe didn't yield size
+        if total_size <= 0:
+            try:
+                head_resp = sess.head(
+                    final_url,
+                    headers=default_download_headers(final_url),
+                    allow_redirects=True,
+                    timeout=timeout,
+                )
+                try:
+                    final_url = head_resp.url or final_url
+                    content_type = head_resp.headers.get("Content-Type", content_type).lower()
+                    cors_origin = head_resp.headers.get("Access-Control-Allow-Origin", cors_origin)
+                    if "text/html" in content_type:
+                        raise ValueError("The server returned an HTML page instead of a video file.")
+                    if head_resp.status_code < 400:
+                        cl = head_resp.headers.get("Content-Length")
+                        if cl and cl.isdigit():
+                            total_size = int(cl)
+                        if not supports_ranges:
+                            accept_ranges = head_resp.headers.get("Accept-Ranges", "").lower()
+                            supports_ranges = "bytes" in accept_ranges
+                finally:
+                    head_resp.close()
+            except ValueError:
+                raise
+            except requests.RequestException:
+                pass
+
+        if "text/html" in content_type:
+            raise ValueError("The server returned an HTML page instead of a video file.")
+
+        return final_url, total_size, supports_ranges, content_type, cors_origin
+    finally:
+        if own_session:
+            sess.close()
 
 
 class MovieDownloader:
-    """High-speed multi-connection movie downloader with work-stealing, progress, and cancellation."""
+    """High-speed adaptive multi-connection movie downloader with dynamic work-stealing."""
 
-    DEFAULT_WORKERS = 16
-    CHUNK_SIZE = 1024 * 1024                # 1 MB read/write chunk
-    SINGLE_CHUNK_SIZE = 2 * 1024 * 1024     # 2 MB chunk for single-stream fallback
-    FILE_BUFFER_SIZE = 1024 * 1024          # 1 MB file write buffer
-    MIN_MULTIPART_SIZE = 1 * 1024 * 1024    # 1 MB threshold for parallel ranges
-    SEGMENT_TARGET_SIZE = 4 * 1024 * 1024   # 4 MB target segment size for balanced workers
-    MAX_SEGMENTS = 256                      # Cap initial queue size for very large files
-    MIN_STEAL_BYTES = 1 * 1024 * 1024       # Split remaining active segment if > 1 MB left
-    STATUS_INTERVAL = 0.15                  # Throttle status dict updates (seconds)
-    MAX_RETRIES = 5                         # Per-segment retry attempts before failing
+    DEFAULT_WORKERS = max(1, min(32, int(os.getenv("INFOJOY_DOWNLOAD_WORKERS", "16"))))
+    CHUNK_SIZE = 1024 * 1024                 # 1 MB read chunk size
+    FILE_BUFFER_SIZE = 2 * 1024 * 1024       # 2 MB buffered write per worker
+    MIN_MULTIPART_SIZE = 2 * 1024 * 1024     # 2 MB threshold for parallel ranges
+    MIN_STEAL_BYTES = 4 * 1024 * 1024        # Steal half of a range if >= 4 MB remains
+    PROGRESS_FLUSH_BYTES = 512 * 1024        # Flush thread-local byte delta every 512 KB
+    STATUS_INTERVAL = 0.15                   # Throttle status dict updates (seconds)
 
-    def __init__(self, movie_data, max_workers=DEFAULT_WORKERS):
+    def __init__(self, movie_data, max_workers=None):
         self.data = movie_data
-        self.max_workers = max(1, int(max_workers))
+        workers = self.DEFAULT_WORKERS if max_workers is None else int(max_workers)
+        self.max_workers = max(1, min(32, workers))
 
         self.url = getattr(movie_data, "f_link", None)
         if self.url:
@@ -123,18 +266,13 @@ class MovieDownloader:
         self.filepath = os.path.join(self.folder, self.basename)
         self.temp_filepath = f"{self.filepath}.part"
 
-        self._session = self._create_session(pool_size=4)
+        self._thread_local = threading.local()
 
-    @staticmethod
-    def _create_session(pool_size=4):
-        session = requests.Session()
-        adapter = HTTPAdapter(
-            pool_connections=pool_size,
-            pool_maxsize=pool_size,
-            max_retries=0,
-        )
-        session.mount("http://", adapter)
-        session.mount("https://", adapter)
+    def _get_worker_session(self):
+        session = getattr(self._thread_local, "session", None)
+        if session is None:
+            session = _create_tuned_session(pool_size=2)
+            self._thread_local.session = session
         return session
 
     @staticmethod
@@ -153,42 +291,10 @@ class MovieDownloader:
         return f"{minutes:02d}:{secs:02d}"
 
     def get_headers(self, url=None):
-        target = url or self.url or ""
-        parsed = urlparse(target)
-        headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/142.0.0.0 Safari/537.36"
-            ),
-            "Accept": "*/*",
-            "Accept-Encoding": "identity",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Connection": "keep-alive",
-        }
-        if parsed.scheme and parsed.netloc:
-            headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}/"
-        return headers
+        return default_download_headers(url or self.url or "")
 
     def validate_url(self):
-        if not self.url:
-            raise ValueError("Download URL is missing")
-
-        parsed = urlparse(self.url)
-        if parsed.scheme not in ("http", "https"):
-            raise ValueError("Invalid download URL scheme")
-
-        hostname = (parsed.hostname or "").strip().lower()
-        if not hostname:
-            raise ValueError("Download URL hostname is missing")
-
-        blocked_hosts = {
-            "169.254.169.254",
-            "metadata.google.internal",
-            "metadata.goog",
-        }
-        if hostname in blocked_hosts:
-            raise ValueError("Download host is blocked")
+        validate_download_url(self.url)
 
     @staticmethod
     def update_status(target_status, status_data, lock, /, **values):
@@ -209,95 +315,21 @@ class MovieDownloader:
         }
         self.update_status(status, status_data, lock, **values)
 
+    def _choose_worker_count(self, total_size):
+        if total_size < 4 * 1024 * 1024:
+            return min(self.max_workers, 4)
+        if total_size < 32 * 1024 * 1024:
+            return min(self.max_workers, 8)
+        return self.max_workers
+
     def _probe_url(self):
-        """
-        Inspect final URL (after redirects), Content-Length, and Range support in 1 round-trip.
-        Returns (final_url, total_size, supports_ranges, content_type, preopened_response).
-        If the server returns 200 without Range support, preopened_response is kept open
-        so single-stream download can start immediately without reconnecting.
-        """
-        final_url = self.url
-        total_size = 0
-        supports_ranges = False
-        content_type = ""
-        preopened = None
-
-        probe_headers = self.get_headers(self.url)
-        probe_headers["Range"] = "bytes=0-0"
-
-        try:
-            resp = self._session.get(
-                self.url,
-                headers=probe_headers,
-                stream=True,
-                allow_redirects=True,
-                timeout=(5, 10),
-            )
-            final_url = resp.url or self.url
-            content_type = resp.headers.get("Content-Type", "").lower()
-
-            if "text/html" in content_type:
-                resp.close()
-                raise ValueError("The server returned an HTML page instead of a video file.")
-
-            if resp.status_code == 206:
-                supports_ranges = True
-                cr = resp.headers.get("Content-Range", "")
-                if "/" in cr:
-                    total_part = cr.rsplit("/", 1)[-1].strip()
-                    if total_part.isdigit():
-                        total_size = int(total_part)
-                resp.close()
-                return final_url, total_size, supports_ranges, content_type, None
-
-            if resp.status_code == 200:
-                cl = resp.headers.get("Content-Length")
-                if cl and cl.isdigit():
-                    total_size = int(cl)
-                accept_ranges = resp.headers.get("Accept-Ranges", "").lower()
-                if "bytes" in accept_ranges and total_size >= self.MIN_MULTIPART_SIZE:
-                    supports_ranges = True
-                    resp.close()
-                    return final_url, total_size, supports_ranges, content_type, None
-                # Server returned full 200 stream without Range support — reuse it!
-                return final_url, total_size, False, content_type, resp
-
-            resp.close()
-        except ValueError:
-            raise
-        except requests.RequestException:
-            pass
-
-        # Fallback: try HEAD if the Range probe didn't succeed
-        try:
-            head_resp = self._session.head(
-                final_url,
-                headers=self.get_headers(final_url),
-                allow_redirects=True,
-                timeout=(5, 8),
-            )
-            final_url = head_resp.url or final_url
-            content_type = head_resp.headers.get("Content-Type", content_type).lower()
-            if "text/html" in content_type:
-                head_resp.close()
-                raise ValueError("The server returned an HTML page instead of a video file.")
-
-            if head_resp.status_code < 400:
-                cl = head_resp.headers.get("Content-Length")
-                if cl and cl.isdigit():
-                    total_size = int(cl)
-                accept_ranges = head_resp.headers.get("Accept-Ranges", "").lower()
-                supports_ranges = "bytes" in accept_ranges
-            head_resp.close()
-        except ValueError:
-            raise
-        except requests.RequestException:
-            pass
-
-        if "text/html" in content_type:
-            raise ValueError("The server returned an HTML page instead of a video file.")
-
-        return final_url, total_size, supports_ranges, content_type, preopened
+        """Returns (final_url, total_size, supports_ranges, content_type)."""
+        final_url, total_size, supports_ranges, content_type, _ = probe_download_url(
+            self.url,
+            session=self._get_worker_session(),
+            timeout=(6, 10),
+        )
+        return final_url, total_size, supports_ranges, content_type
 
     def _compute_metrics(self, downloaded, total_size, start_time, samples):
         now = time.time()
@@ -308,7 +340,7 @@ class MovieDownloader:
         while len(samples) > 2 and samples[0][0] < cutoff:
             samples.pop(0)
 
-        if len(samples) >= 2 and (now - samples[0][0]) >= 0.1:
+        if len(samples) >= 2 and (now - samples[0][0]) >= 0.12:
             dt = now - samples[0][0]
             db = downloaded - samples[0][1]
             speed_bytes = max(0.0, db / dt)
@@ -319,16 +351,12 @@ class MovieDownloader:
         downloaded_mb = downloaded / (1024 * 1024)
         total_mb = total_size / (1024 * 1024) if total_size > 0 else 0
 
-        if total_size > 0:
-            percentage = min((downloaded / total_size) * 100, 100.0)
-        else:
-            percentage = 0.0
-
-        if total_size > 0 and speed_bytes > 0:
-            remaining = max(total_size - downloaded, 0)
-            eta_seconds = remaining / speed_bytes
-        else:
-            eta_seconds = 0
+        percentage = min((downloaded / total_size) * 100, 100.0) if total_size > 0 else 0.0
+        eta_seconds = (
+            max(total_size - downloaded, 0) / speed_bytes
+            if total_size > 0 and speed_bytes > 0
+            else 0
+        )
 
         return {
             "percentage": round(percentage, 2),
@@ -349,191 +377,168 @@ class MovieDownloader:
         return False
 
     def _download_multipart(self, final_url, total_size, status, status_data, lock, start_time):
-        """Download using concurrent HTTP Range workers with dynamic work-stealing."""
-        num_segments = max(
-            self.max_workers,
-            min(
-                self.MAX_SEGMENTS,
-                (total_size + self.SEGMENT_TARGET_SIZE - 1) // self.SEGMENT_TARGET_SIZE,
-            ),
-        )
-        worker_count = min(self.max_workers, num_segments)
+        """
+        IDM/aria2-style concurrent HTTP Range downloader with contiguous initial ranges
+        and dynamic work-stealing to eliminate slow-tail stalls without extra round-trips.
+        """
+        worker_count = self._choose_worker_count(total_size)
+        base_size = total_size // worker_count
 
-        seg_size = total_size // num_segments
-        work_queue = queue.Queue()
+        # Shared mutable range slots protected by state_lock
+        slots = []
         offset = 0
-        for idx in range(num_segments):
-            end = total_size - 1 if idx == num_segments - 1 else (offset + seg_size - 1)
-            work_queue.put((offset, end))
+        for idx in range(worker_count):
+            end = total_size - 1 if idx == worker_count - 1 else (offset + base_size - 1)
+            slots.append({"cursor": offset, "end": end, "active": True})
             offset = end + 1
 
-        # Pre-allocate temporary file (mark sparse on Windows NTFS to prevent zero-fill stalls)
+        # Pre-allocate temporary file
         with open(self.temp_filepath, "wb") as f:
-            _mark_file_sparse(f)
             f.truncate(total_size)
 
-        bytes_lock = threading.Lock()
-        seg_lock = threading.Lock()
+        state_lock = threading.Lock()
         shared = {"downloaded": 0}
-        active_segments = {}  # seg_id -> {"cursor": int, "end": int}
-        next_seg_id = [0]
         errors = []
         cancel_event = threading.Event()
-        range_ignored = threading.Event()
 
-        def acquire_segment():
-            """Pop next segment from queue, or steal the second half of the largest active segment."""
-            try:
-                seg_start, seg_end = work_queue.get_nowait()
-                with seg_lock:
-                    seg_id = next_seg_id[0]
-                    next_seg_id[0] += 1
-                    seg = {"cursor": seg_start, "end": seg_end}
-                    active_segments[seg_id] = seg
-                return seg_id, seg, True
-            except queue.Empty:
-                pass
-
-            # Work-stealing: split the active segment with the most remaining bytes
-            with seg_lock:
-                best_id = None
-                best_remaining = 0
-                for sid, s in active_segments.items():
-                    rem = (s["end"] - s["cursor"]) + 1
+        def try_steal_range(slot_idx):
+            """Split the largest remaining active range in half for zero slow-tail stalls."""
+            with state_lock:
+                best_idx = -1
+                best_remaining = self.MIN_STEAL_BYTES - 1
+                for i, s in enumerate(slots):
+                    if not s["active"]:
+                        continue
+                    rem = s["end"] - s["cursor"] + 1
                     if rem > best_remaining:
                         best_remaining = rem
-                        best_id = sid
+                        best_idx = i
 
-                if best_id is None or best_remaining < self.MIN_STEAL_BYTES:
-                    return None, None, False
+                if best_idx == -1:
+                    slots[slot_idx]["active"] = False
+                    return False
 
-                victim = active_segments[best_id]
-                mid = victim["cursor"] + (best_remaining // 2)
+                victim = slots[best_idx]
+                remaining = victim["end"] - victim["cursor"] + 1
+                split_point = victim["cursor"] + (remaining // 2)
                 stolen_end = victim["end"]
-                victim["end"] = mid - 1
+                victim["end"] = split_point - 1
 
-                seg_id = next_seg_id[0]
-                next_seg_id[0] += 1
-                seg = {"cursor": mid, "end": stolen_end}
-                active_segments[seg_id] = seg
-                return seg_id, seg, False
+                slots[slot_idx]["cursor"] = split_point
+                slots[slot_idx]["end"] = stolen_end
+                slots[slot_idx]["active"] = True
+                return True
 
-        def worker():
-            # Each worker owns a dedicated keep-alive session (thread-safe, zero pool contention)
-            session = self._create_session(pool_size=2)
+        def flush_local_bytes(delta):
+            if delta > 0:
+                with state_lock:
+                    shared["downloaded"] += delta
+
+        def worker(slot_idx):
+            session = _create_tuned_session(pool_size=2)
             headers_base = self.get_headers(final_url)
-            pending_bytes = 0
-            last_flush = time.monotonic()
-
-            def flush_bytes(force=False):
-                nonlocal pending_bytes, last_flush
-                if pending_bytes == 0:
-                    return
-                now_m = time.monotonic()
-                if force or pending_bytes >= 262144 or (now_m - last_flush) >= 0.08:
-                    with bytes_lock:
-                        shared["downloaded"] += pending_bytes
-                    pending_bytes = 0
-                    last_flush = now_m
-
+            local_pending = 0
             try:
                 with open(self.temp_filepath, "r+b", buffering=self.FILE_BUFFER_SIZE) as fh:
+                    file_pos = -1
+
                     while not cancel_event.is_set():
-                        seg_id, seg, from_queue = acquire_segment()
-                        if seg is None:
-                            flush_bytes(force=True)
-                            return
+                        with state_lock:
+                            slot = slots[slot_idx]
+                            req_start = slot["cursor"]
+                            req_end = slot["end"]
+
+                        if req_start > req_end:
+                            if not try_steal_range(slot_idx):
+                                return
+                            continue
 
                         attempts = 0
-                        try:
-                            while not cancel_event.is_set():
-                                with seg_lock:
-                                    cursor = seg["cursor"]
-                                    seg_end = seg["end"]
-                                if cursor > seg_end:
-                                    break
+                        while not cancel_event.is_set():
+                            with state_lock:
+                                req_start = slots[slot_idx]["cursor"]
+                                req_end = slots[slot_idx]["end"]
 
-                                try:
-                                    req_headers = dict(headers_base)
-                                    req_headers["Range"] = f"bytes={cursor}-{seg_end}"
-                                    with session.get(
-                                        final_url,
-                                        headers=req_headers,
-                                        stream=True,
-                                        allow_redirects=True,
-                                        timeout=(8, 15),
-                                    ) as resp:
-                                        if resp.status_code == 429 or resp.status_code == 503:
-                                            raise requests.HTTPError(
-                                                f"HTTP {resp.status_code} rate limit",
-                                                response=resp,
-                                            )
-                                        if resp.status_code == 200 and cursor > 0:
-                                            # Server ignored Range header — abort multipart cleanly
-                                            range_ignored.set()
-                                            cancel_event.set()
+                            if req_start > req_end:
+                                break
+
+                            try:
+                                req_headers = dict(headers_base)
+                                req_headers["Range"] = f"bytes={req_start}-{req_end}"
+                                with session.get(
+                                    final_url,
+                                    headers=req_headers,
+                                    stream=True,
+                                    allow_redirects=True,
+                                    timeout=(15, 45),
+                                ) as resp:
+                                    # Guard against server ignoring Range header on non-zero offset
+                                    if req_start > 0 and resp.status_code == 200:
+                                        raise _RangeIgnoredError(
+                                            "Server ignored HTTP Range header and returned full content."
+                                        )
+                                    if resp.status_code not in (200, 206):
+                                        resp.raise_for_status()
+
+                                    for chunk in resp.iter_content(chunk_size=self.CHUNK_SIZE):
+                                        if not chunk:
+                                            continue
+                                        if cancel_event.is_set():
                                             return
-                                        if resp.status_code not in (200, 206):
-                                            resp.raise_for_status()
 
-                                        fh.seek(cursor)
-                                        for chunk in resp.iter_content(chunk_size=self.CHUNK_SIZE):
-                                            if not chunk:
-                                                continue
-                                            if cancel_event.is_set():
-                                                return
-
-                                            with seg_lock:
-                                                current_end = seg["end"]
-                                                remaining_in_seg = (current_end - cursor) + 1
-                                                if remaining_in_seg <= 0:
-                                                    break
-                                                if len(chunk) > remaining_in_seg:
-                                                    chunk = chunk[:remaining_in_seg]
-                                                write_len = len(chunk)
-                                                cursor += write_len
-                                                seg["cursor"] = cursor
-
-                                            fh.write(chunk)
-                                            pending_bytes += write_len
-                                            flush_bytes(force=False)
-
-                                            if cursor > current_end:
+                                        with state_lock:
+                                            slot = slots[slot_idx]
+                                            remaining = slot["end"] - slot["cursor"] + 1
+                                            if remaining <= 0:
                                                 break
+                                            write_pos = slot["cursor"]
+                                            to_write = len(chunk) if len(chunk) <= remaining else remaining
+                                            slot["cursor"] += to_write
 
-                                    with seg_lock:
-                                        done_seg = seg["cursor"] > seg["end"]
-                                    if not done_seg and not cancel_event.is_set():
-                                        raise IOError("Incomplete segment stream")
+                                        if file_pos != write_pos:
+                                            fh.seek(write_pos)
+                                        if to_write == len(chunk):
+                                            fh.write(chunk)
+                                        else:
+                                            fh.write(chunk[:to_write])
+                                        file_pos = write_pos + to_write
 
-                                    # Flush buffer so stolen boundary stays consistent on disk
-                                    fh.flush()
-                                    attempts = 0
+                                        local_pending += to_write
+                                        if local_pending >= self.PROGRESS_FLUSH_BYTES:
+                                            flush_local_bytes(local_pending)
+                                            local_pending = 0
+
+                                        if to_write >= remaining:
+                                            break
+
+                                with state_lock:
+                                    done_with_slot = slots[slot_idx]["cursor"] > slots[slot_idx]["end"]
+                                if done_with_slot:
                                     break
+                                raise IOError("Incomplete segment stream")
 
-                                except Exception as exc:
-                                    if cancel_event.is_set():
-                                        return
-                                    attempts += 1
-                                    if attempts >= self.MAX_RETRIES:
-                                        errors.append(exc)
-                                        cancel_event.set()
-                                        return
-                                    backoff = min(2.0, 0.25 * attempts)
-                                    time.sleep(backoff)
-                        finally:
-                            with seg_lock:
-                                active_segments.pop(seg_id, None)
-                            flush_bytes(force=True)
-                            if from_queue:
-                                work_queue.task_done()
+                            except _RangeIgnoredError as exc:
+                                errors.append(exc)
+                                cancel_event.set()
+                                return
+                            except Exception as exc:
+                                if cancel_event.is_set():
+                                    return
+                                attempts += 1
+                                if attempts >= 4:
+                                    errors.append(exc)
+                                    cancel_event.set()
+                                    return
+                                time.sleep(0.35 * attempts)
             finally:
-                flush_bytes(force=True)
+                flush_local_bytes(local_pending)
+                with state_lock:
+                    slots[slot_idx]["active"] = False
                 session.close()
 
         threads = [
-            threading.Thread(target=worker, daemon=True)
-            for _ in range(worker_count)
+            threading.Thread(target=worker, args=(idx,), daemon=True)
+            for idx in range(worker_count)
         ]
 
         self.update_status(
@@ -559,7 +564,7 @@ class MovieDownloader:
 
             now = time.time()
             if now - last_update >= self.STATUS_INTERVAL:
-                with bytes_lock:
+                with state_lock:
                     current_bytes = shared["downloaded"]
                 metrics = self._compute_metrics(current_bytes, total_size, start_time, samples)
                 self.update_status(
@@ -581,108 +586,89 @@ class MovieDownloader:
                 )
                 last_update = now
 
-            time.sleep(0.05)
+            time.sleep(0.08)
 
         for t in threads:
             t.join()
 
-        if range_ignored.is_set():
-            raise _RangeIgnoredError("Server ignored HTTP Range request")
-
-        with lock:
-            user_cancelled = bool(status_data.get("cancel_requested", False))
-
-        if errors and not user_cancelled:
+        if errors and not status_data.get("cancel_requested", False):
             raise errors[0]
 
         return shared["downloaded"]
 
-    def _download_single(
-        self,
-        final_url,
-        total_size,
-        status,
-        status_data,
-        lock,
-        start_time,
-        preopened_response=None,
-    ):
-        """High-buffer single-stream fallback when server lacks Range support."""
+    def _download_single(self, final_url, total_size, status, status_data, lock, start_time):
+        """High-buffer single-stream download with tuned sockets and 1 MB chunks."""
+        session = _create_tuned_session(pool_size=2)
         downloaded = 0
         samples = [(start_time, 0)]
         last_update = 0.0
         cancel_event = threading.Event()
 
-        def _stream_from(response):
-            nonlocal downloaded, total_size, last_update
-            response.raise_for_status()
-
-            content_type = response.headers.get("Content-Type", "").lower()
-            if "text/html" in content_type:
-                raise ValueError("The server returned an HTML page instead of a file.")
-
-            if total_size <= 0:
-                cl = response.headers.get("Content-Length")
-                if cl and cl.isdigit():
-                    total_size = int(cl)
-
-            self.update_status(
-                status,
-                status_data,
-                lock,
-                status="downloading",
-                running=True,
-                connections=1,
-                mode="Direct Stream",
-                total=round(total_size / (1024 * 1024), 2) if total_size else 0,
-                message=f"Downloading {self.movie_name}...",
-            )
-
-            with open(self.temp_filepath, "wb", buffering=self.SINGLE_CHUNK_SIZE) as file:
-                for chunk in response.iter_content(chunk_size=self.SINGLE_CHUNK_SIZE):
-                    if not chunk:
-                        continue
-
-                    if self._is_cancelled(status_data, lock, cancel_event):
-                        break
-
-                    file.write(chunk)
-                    downloaded += len(chunk)
-
-                    now = time.time()
-                    if now - last_update >= self.STATUS_INTERVAL:
-                        metrics = self._compute_metrics(downloaded, total_size, start_time, samples)
-                        self.update_status(
-                            status,
-                            status_data,
-                            lock,
-                            status="downloading",
-                            running=True,
-                            completed=False,
-                            cancelled=False,
-                            movie_name=self.movie_name,
-                            connections=1,
-                            mode="Direct Stream",
-                            filename=self.filepath,
-                            file_basename=self.basename,
-                            error=None,
-                            message=f"Downloading {self.movie_name}...",
-                            **metrics,
-                        )
-                        last_update = now
-
-        if preopened_response is not None:
-            with preopened_response as response:
-                _stream_from(response)
-        else:
-            with self._session.get(
+        try:
+            with session.get(
                 final_url,
                 headers=self.get_headers(final_url),
                 stream=True,
                 allow_redirects=True,
-                timeout=(10, 30),
+                timeout=(15, 120),
             ) as response:
-                _stream_from(response)
+                response.raise_for_status()
+
+                content_type = response.headers.get("Content-Type", "").lower()
+                if "text/html" in content_type:
+                    raise ValueError("The server returned an HTML page instead of a file.")
+
+                if total_size <= 0:
+                    cl = response.headers.get("Content-Length")
+                    if cl and cl.isdigit():
+                        total_size = int(cl)
+
+                self.update_status(
+                    status,
+                    status_data,
+                    lock,
+                    status="downloading",
+                    running=True,
+                    connections=1,
+                    mode="Direct Stream (Turbo Buffer)",
+                    total=round(total_size / (1024 * 1024), 2) if total_size else 0,
+                    message=f"Downloading {self.movie_name}...",
+                )
+
+                with open(self.temp_filepath, "wb", buffering=self.FILE_BUFFER_SIZE) as file:
+                    for chunk in response.iter_content(chunk_size=self.CHUNK_SIZE):
+                        if not chunk:
+                            continue
+
+                        if self._is_cancelled(status_data, lock, cancel_event):
+                            break
+
+                        file.write(chunk)
+                        downloaded += len(chunk)
+
+                        now = time.time()
+                        if now - last_update >= self.STATUS_INTERVAL:
+                            metrics = self._compute_metrics(downloaded, total_size, start_time, samples)
+                            self.update_status(
+                                status,
+                                status_data,
+                                lock,
+                                status="downloading",
+                                running=True,
+                                completed=False,
+                                cancelled=False,
+                                movie_name=self.movie_name,
+                                connections=1,
+                                mode="Direct Stream (Turbo Buffer)",
+                                filename=self.filepath,
+                                file_basename=self.basename,
+                                error=None,
+                                message=f"Downloading {self.movie_name}...",
+                                **metrics,
+                            )
+                            last_update = now
+        finally:
+            session.close()
 
         return downloaded, total_size
 
@@ -711,7 +697,6 @@ class MovieDownloader:
         start_time = time.time()
         downloaded = 0
         total_size = 0
-        preopened = None
 
         try:
             self.validate_url()
@@ -755,7 +740,7 @@ class MovieDownloader:
         print("=" * 60)
 
         try:
-            final_url, total_size, supports_ranges, _, preopened = self._probe_url()
+            final_url, total_size, supports_ranges, _ = self._probe_url()
             total_mb = total_size / (1024 * 1024) if total_size > 0 else 0
 
             self.update_status(
@@ -786,7 +771,7 @@ class MovieDownloader:
                         start_time,
                     )
                 except _RangeIgnoredError:
-                    # Server claimed Range support but returned 200 on offset > 0; fallback safely
+                    print("Server ignored Range requests; falling back to single-stream download.")
                     self._cleanup_part_file()
                     downloaded, total_size = self._download_single(
                         final_url,
@@ -805,9 +790,7 @@ class MovieDownloader:
                     status_data,
                     lock,
                     start_time,
-                    preopened_response=preopened,
                 )
-                preopened = None
                 total_mb = total_size / (1024 * 1024) if total_size > 0 else 0
 
             with lock:
@@ -879,6 +862,7 @@ class MovieDownloader:
             print("File:", self.filepath)
             print("Size:", round(final_mb, 2), "MB")
             print("Average speed:", round(average_speed, 2), "MB/s")
+            print("Time:", round(duration, 2), "s")
             print("=" * 60)
 
         except requests.exceptions.Timeout as e:
@@ -901,13 +885,3 @@ class MovieDownloader:
             self._cleanup_part_file()
             self.set_error(status_data, lock, f"Download failed: {e}", status)
             raise
-        finally:
-            if preopened is not None:
-                try:
-                    preopened.close()
-                except Exception:
-                    pass
-            try:
-                self._session.close()
-            except Exception:
-                pass

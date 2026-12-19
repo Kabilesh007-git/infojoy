@@ -1,0 +1,38 @@
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+flask_venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local downloads & large media
+downloads/
+*.mp4
+*.mkv
+*.avi
+*.zip
+*.part
+
+# Keep static intro video under public/
+!public/static/video/*.mp4
+!public/static/video/*.webm
+
+# Local secrets & IDE files
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+*.log
+*.tmp
+*.temp
+.DS_Store
+Thumbs.db
