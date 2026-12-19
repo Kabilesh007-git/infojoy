@@ -3,7 +3,8 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#06070c">
     <title>INFOJOY — Select Quality | {{ movie }}</title>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -43,6 +44,11 @@
     <main class="quality-container">
         <div class="quality-form">
             <div class="quality-header">
+                {% if poster %}
+                <div class="quality-poster-wrap">
+                    <img src="{{ poster }}" alt="{{ movie }} poster" class="quality-poster" referrerpolicy="no-referrer" onerror="this.parentElement.style.display='none';">
+                </div>
+                {% endif %}
                 <span class="quality-badge">
                     <span class="badge-dot"></span>
                     STEP 1 OF 2 • FORMAT SELECTION
@@ -53,6 +59,7 @@
             </div>
 
             <input type="hidden" id="movie" value="{{ movie }}">
+            <input type="hidden" id="movieToken" value="{{ movie_token or '' }}">
 
             {% if counts %}
             <div class="quality-options" id="qualityOptions">
@@ -93,6 +100,7 @@
 
     <script>
         const movieBox = document.getElementById("movie");
+        const movieTokenBox = document.getElementById("movieToken");
         const qualityButtons = document.querySelectorAll(".quality-btn");
         const selectedQuality = document.getElementById("selectedQuality");
         const selectButton = document.getElementById("selectButton");
@@ -110,6 +118,9 @@
                 selectedQuality.classList.add("has-value");
                 message.textContent = "";
                 message.className = "message";
+                if (window.innerWidth <= 640) {
+                    selectButton.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                }
             });
         });
 
@@ -154,6 +165,9 @@
                 const formData = new FormData();
                 formData.append("movie", movie);
                 formData.append("quality", selected);
+                if (movieTokenBox && movieTokenBox.value) {
+                    formData.append("movie_token", movieTokenBox.value);
+                }
 
                 const response = await fetch("{{ url_for('select_quality') }}", {
                     method: "POST",

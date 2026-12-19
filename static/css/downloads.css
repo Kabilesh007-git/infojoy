@@ -422,3 +422,19 @@ button {
         justify-content: flex-end;
     }
 }
+
+/* All-device safe-area polish */
+body {
+    min-height: 100dvh;
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+    padding-bottom: env(safe-area-inset-bottom);
+}
+
+@media (max-width: 640px) {
+    .action-download,
+    .action-delete,
+    .primary-btn {
+        min-height: 44px;
+    }
+}

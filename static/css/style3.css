@@ -724,3 +724,85 @@ button {
         width: 100%;
     }
 }
+
+/* Utility Copy / Share buttons & Toast */
+body {
+    min-height: 100dvh;
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+    padding-bottom: env(safe-area-inset-bottom);
+}
+
+.utility-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 13px 18px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border-bright);
+    color: var(--white);
+    font-size: 14px;
+    font-weight: 600;
+    transition: transform 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+    min-height: 46px;
+}
+
+.utility-btn svg {
+    width: 17px;
+    height: 17px;
+    flex-shrink: 0;
+}
+
+.utility-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(6, 214, 224, 0.5);
+    transform: translateY(-1px);
+}
+
+.utility-btn:active {
+    transform: scale(0.98);
+}
+
+.toast {
+    position: fixed;
+    left: 50%;
+    bottom: calc(24px + env(safe-area-inset-bottom));
+    transform: translate(-50%, 16px);
+    z-index: 2200;
+    padding: 11px 20px;
+    border-radius: 999px;
+    background: rgba(14, 18, 30, 0.94);
+    border: 1px solid rgba(6, 214, 224, 0.45);
+    color: var(--white);
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.22s ease, transform 0.22s ease;
+    max-width: calc(100vw - 32px);
+    text-align: center;
+}
+
+.toast.show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+}
+
+@media (max-width: 500px) {
+    .utility-btn {
+        width: 100%;
+    }
+
+    .nav-actions {
+        gap: 6px;
+    }
+
+    .home-btn {
+        padding: 8px 11px;
+        font-size: 12px;
+        min-height: 38px;
+    }
+}

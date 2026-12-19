@@ -3,7 +3,8 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#06070c">
     <title>INFOJOY — My Downloads</title>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -42,7 +43,11 @@
             <div>
                 <span class="section-label">LIBRARY &amp; TRANSFERS</span>
                 <h1>My <span class="gradient-text">Downloads</span></h1>
+                {% if is_vercel %}
+                <p class="folder-path">Cloud mode active — movies save directly to your device's Downloads folder.</p>
+                {% else %}
                 <p class="folder-path">Saved folder: <code>{{ folder }}</code></p>
+                {% endif %}
             </div>
         </div>
 

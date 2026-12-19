@@ -170,7 +170,7 @@ class ExtractBG:
             self._search_cards = []
             return []
 
-        soup = BeautifulSoup(html, "lxml")
+        soup = BeautifulSoup(html, "html.parser")
         movie_results = soup.find("div", id="movie_results") or soup
 
         cards = movie_results.select("div.media-card-list > div[data-object-id]")
@@ -269,7 +269,7 @@ class ExtractBG:
             self.bg_poster = urljoin(self.base_url, style_match.group(1).strip())
             break
 
-        soup = BeautifulSoup(html, "lxml")
+        soup = BeautifulSoup(html, "html.parser")
 
         # --------------------------------------------------
         # POSTER

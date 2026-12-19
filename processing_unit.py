@@ -130,11 +130,12 @@ class request_generator:
         except requests.RequestException as e:
 
             print("REQUEST ERROR:", e)
+            executor.shutdown(wait=False)
             return False
 
         soup = BeautifulSoup(
             data.content,
-            "lxml"
+            "html.parser"
         )
 
         # Find first quality/folder link
@@ -266,7 +267,7 @@ class request_generator:
 
         soup = BeautifulSoup(
             data.text,
-            "lxml"
+            "html.parser"
         )
 
         self.links = soup.select(
@@ -455,7 +456,7 @@ class request_generator:
 
         soup = BeautifulSoup(
             data.text,
-            "lxml"
+            "html.parser"
         )
 
         # FIND NEXT DOWNLOAD LINK
@@ -561,7 +562,7 @@ class request_generator:
 
         soup = BeautifulSoup(
             data.text,
-            "lxml"
+            "html.parser"
         )
 
         # DETAILS
@@ -658,7 +659,7 @@ class request_generator:
 
         soup = BeautifulSoup(
             data.text,
-            "lxml"
+            "html.parser"
         )
 
         d_link2 = soup.select_one(

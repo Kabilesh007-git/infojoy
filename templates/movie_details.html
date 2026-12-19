@@ -3,7 +3,8 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#06070c">
     <title>INFOJOY | {{ movie }}</title>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -173,22 +174,25 @@
                 </div>
 
                 <!-- DOWNLOAD COMMAND CENTER -->
-                <div class="download-section" id="downloadCard">
+                <div class="download-section" id="downloadCard" data-is-vercel="{{ 'true' if is_vercel else 'false' }}">
                     <div class="download-header">
                         <div class="download-status-left">
                             <div class="status-pill" id="statusPill">
                                 <span class="status-dot" id="statusDot"></span>
-                                <span id="statusBadgeText">READY</span>
+                                <span id="statusBadgeText">{% if is_vercel %}DIRECT READY{% else %}READY{% endif %}</span>
                             </div>
-                            <h2 id="downloadTitle">Ready for Turbo Download</h2>
-                            <span class="mode-text" id="downloadMode">Multi-stream accelerated downloader</span>
+                            <h2 id="downloadTitle">{% if is_vercel %}Ready to Download on Your Device{% else %}Ready for Turbo Download{% endif %}</h2>
+                            <span class="mode-text" id="downloadMode">{% if is_vercel %}Direct browser download • Works on mobile, tablet &amp; desktop{% else %}Multi-stream accelerated downloader{% endif %}</span>
                         </div>
 
+                        {% if not is_vercel %}
                         <div class="percentage-box">
                             <span id="downloadPercentage">0.00%</span>
                         </div>
+                        {% endif %}
                     </div>
 
+                    {% if not is_vercel %}
                     <!-- PROGRESS -->
                     <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressTrack">
                         <div id="progressBar" class="progress-bar"></div>
@@ -216,12 +220,25 @@
                             <strong id="eta">00:00</strong>
                         </div>
                     </div>
+                    {% endif %}
 
                     <!-- ERROR / INFO BANNER -->
                     <div id="downloadFeedback" class="download-feedback" style="display:none;" role="alert"></div>
 
                     <!-- BUTTONS -->
                     <div class="download-buttons">
+                        {% if is_vercel %}
+                        {% if link %}
+                        <a href="{{ link }}" target="_blank" rel="noopener noreferrer" class="download-btn" id="directPrimaryBtn">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                <polyline points="7 10 12 15 17 10"></polyline>
+                                <line x1="12" y1="15" x2="12" y2="3"></line>
+                            </svg>
+                            <span>Direct Download</span>
+                        </a>
+                        {% endif %}
+                        {% else %}
                         <button type="button" id="downloadBtn" class="download-btn" onclick="startDownload()">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
@@ -257,6 +274,28 @@
                             <span>Direct Link</span>
                         </a>
                         {% endif %}
+                        {% endif %}
+
+                        {% if link %}
+                        <button type="button" class="utility-btn" id="copyLinkBtn" data-link="{{ link }}">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                            </svg>
+                            <span>Copy Link</span>
+                        </button>
+
+                        <button type="button" class="utility-btn" id="shareMovieBtn" data-title="{{ movie }}" data-link="{{ link }}">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="18" cy="5" r="3"></circle>
+                                <circle cx="6" cy="12" r="3"></circle>
+                                <circle cx="18" cy="19" r="3"></circle>
+                                <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                                <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+                            </svg>
+                            <span>Share</span>
+                        </button>
+                        {% endif %}
                     </div>
                 </div>
 
@@ -265,7 +304,62 @@
         </main>
     </div>
 
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
     <script>
+        const IS_VERCEL = {{ 'true' if is_vercel else 'false' }};
+        const toastEl = document.getElementById("toast");
+        let toastTimer = null;
+
+        function showToast(text) {
+            if (!toastEl) return;
+            toastEl.textContent = text;
+            toastEl.classList.add("show");
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
+        }
+
+        const copyLinkBtn = document.getElementById("copyLinkBtn");
+        if (copyLinkBtn) {
+            copyLinkBtn.addEventListener("click", async function() {
+                const url = this.dataset.link;
+                if (!url) return;
+                try {
+                    await navigator.clipboard.writeText(url);
+                    showToast("Download link copied!");
+                } catch (e) {
+                    const ta = document.createElement("textarea");
+                    ta.value = url;
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand("copy");
+                    ta.remove();
+                    showToast("Download link copied!");
+                }
+            });
+        }
+
+        const shareMovieBtn = document.getElementById("shareMovieBtn");
+        if (shareMovieBtn) {
+            shareMovieBtn.addEventListener("click", async function() {
+                const title = this.dataset.title || "INFOJOY Movie";
+                const link = this.dataset.link || window.location.href;
+                if (navigator.share) {
+                    try {
+                        await navigator.share({
+                            title: `INFOJOY — ${title}`,
+                            text: `Download ${title} on INFOJOY`,
+                            url: link
+                        });
+                        return;
+                    } catch (err) {
+                        if (err && err.name === "AbortError") return;
+                    }
+                }
+                if (copyLinkBtn) copyLinkBtn.click();
+            });
+        }
+
         let polling = false;
         let cancelling = false;
         let timer = null;
@@ -289,7 +383,7 @@
             saveFileBtn: document.getElementById("saveFileBtn")
         };
 
-        const defaultBtnHTML = elements.downloadBtn.innerHTML;
+        const defaultBtnHTML = elements.downloadBtn ? elements.downloadBtn.innerHTML : "";
 
         function formatSize(value) {
             value = Number(value) || 0;
@@ -507,6 +601,7 @@
 
         // Restore active or completed download state if user navigates back
         (function restoreInitialState() {
+            if (IS_VERCEL || !elements.downloadBtn) return;
             const initialStatus = {{ download_status | tojson }};
             if (!initialStatus) return;
 

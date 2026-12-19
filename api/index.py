@@ -1,6 +1,9 @@
+import base64
+import json
 import os
 import sys
 import traceback
+import zlib
 from datetime import datetime
 from threading import Thread, Lock
 
@@ -16,6 +19,7 @@ from flask import (
     flash,
     get_flashed_messages,
 )
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 # ============================================================
 # PROJECT ROOT
@@ -35,8 +39,13 @@ from downloader import MovieDownloader, get_download_folder
 
 
 # ============================================================
-# FLASK APP
+# ENVIRONMENT & FLASK APP
 # ============================================================
+
+IS_VERCEL = (
+    os.getenv("VERCEL") == "1"
+    or os.getenv("VERCEL_ENV") is not None
+)
 
 app = Flask(
     __name__,
@@ -44,10 +53,129 @@ app = Flask(
     static_folder=os.path.join(BASE_DIR, "static")
 )
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "infojoy-cinema-session-secret")
+app.config.update(
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=IS_VERCEL,
+)
+
+# Signed stateless serializer so Vercel serverless invocations share movie state
+_serializer = URLSafeTimedSerializer(app.secret_key, salt="infojoy-state-v1")
+STATE_MAX_AGE = 60 * 60 * 4  # 4 hours
+
+
+def _encode_state(payload: dict) -> str:
+    """Compress and cryptographically sign a JSON-serializable state dict."""
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    compressed = base64.urlsafe_b64encode(zlib.compress(raw, level=6)).decode("ascii")
+    return _serializer.dumps(compressed)
+
+
+def _decode_state(token: str):
+    """Verify, decompress, and deserialize a signed state token."""
+    if not token:
+        return None
+    try:
+        compressed = _serializer.loads(token, max_age=STATE_MAX_AGE)
+        raw = zlib.decompress(base64.urlsafe_b64decode(compressed.encode("ascii")))
+        data = json.loads(raw.decode("utf-8"))
+        return data if isinstance(data, dict) else None
+    except (BadSignature, SignatureExpired, ValueError, TypeError, zlib.error):
+        return None
+
+
+class _LinkStub:
+    """Minimal BS4-tag-compatible wrapper for stateless quality link reconstruction."""
+
+    def __init__(self, text: str, href: str):
+        self._text = str(text or "")
+        self._href = str(href or "")
+
+    def get(self, attr, default=None):
+        if attr == "href":
+            return self._href
+        return default
+
+    def get_text(self, separator=" ", strip=False):
+        return self._text.strip() if strip else self._text
+
+
+class _YearStub:
+    def __init__(self, year):
+        self.year = year
+
+
+def _compact_details(details: dict) -> dict:
+    """Keep details dict compact for stateless token transport."""
+    if not isinstance(details, dict):
+        return {}
+    cleaned = {}
+    for k, v in details.items():
+        if v is None:
+            continue
+        text = str(v).strip()
+        if not text:
+            continue
+        if k == "Overview" and len(text) > 700:
+            text = text[:697].rstrip() + "..."
+        elif len(text) > 260:
+            text = text[:257].rstrip() + "..."
+        cleaned[str(k)] = text
+    return cleaned
+
+
+def _serialize_stage1(data) -> str:
+    quality_items = []
+    for link in getattr(data, "links", []) or []:
+        try:
+            text = link.get_text(" ", strip=True)
+            href = link.get("href", "")
+            if text and href:
+                quality_items.append({"t": text, "h": href})
+        except Exception:
+            continue
+
+    payload = {
+        "m": getattr(data, "movie_name", ""),
+        "y": getattr(getattr(data, "dow_pc", None), "year", None),
+        "q": quality_items,
+        "p": getattr(data, "poster", None),
+        "b": getattr(data, "bg_poster", None),
+        "f": getattr(data, "fallback_poster", None),
+        "d": _compact_details(getattr(data, "details", {}) or {}),
+    }
+    return _encode_state(payload)
+
+
+def _restore_stage1(token: str):
+    payload = _decode_state(token)
+    if not payload or not payload.get("m") or not payload.get("q"):
+        return None
+
+    data = rg(payload["m"], "360")
+    data.dow_pc = _YearStub(payload.get("y"))
+    data.poster = payload.get("p")
+    data.bg_poster = payload.get("b")
+    data.fallback_poster = payload.get("f")
+    data.details = payload.get("d") or {}
+    data.links = [_LinkStub(item.get("t", ""), item.get("h", "")) for item in payload.get("q", [])]
+    data.count = [item.get("t", "") for item in payload.get("q", []) if item.get("t")]
+    return data
+
+
+def _serialize_details(movie: str, quality: str, poster, bg_poster, details: dict, final_link: str) -> str:
+    payload = {
+        "m": movie,
+        "q": quality,
+        "p": poster,
+        "b": bg_poster,
+        "d": _compact_details(details),
+        "l": final_link,
+    }
+    return _encode_state(payload)
 
 
 # ============================================================
-# GLOBAL DATA
+# GLOBAL DATA (used as warm cache / localhost turbo downloader)
 # ============================================================
 
 current_data = None
@@ -100,7 +228,12 @@ def _format_file_size(size_bytes):
 
 
 def _list_downloaded_files():
-    folder = get_download_folder()
+    if IS_VERCEL:
+        return "Device Downloads", []
+    try:
+        folder = get_download_folder()
+    except (OSError, PermissionError):
+        return "Unavailable", []
     items = []
     try:
         for entry in os.scandir(folder):
@@ -123,6 +256,23 @@ def _list_downloaded_files():
 
 
 # ============================================================
+# HEALTH & VERIFICATION
+# ============================================================
+
+@app.route("/health")
+def health():
+    return jsonify({
+        "status": "ok",
+        "environment": "vercel" if IS_VERCEL else "local",
+    })
+
+
+@app.route("/google270a3b9c6e96d6b4.html")
+def google_verification():
+    return send_from_directory(BASE_DIR, "google270a3b9c6e96d6b4.html")
+
+
+# ============================================================
 # HOME
 # ============================================================
 
@@ -130,7 +280,7 @@ def _list_downloaded_files():
 def home():
     flashed = get_flashed_messages()
     msg = flashed[0] if flashed else request.args.get("error", "")
-    return render_template("index.html", message=msg)
+    return render_template("index.html", message=msg, is_vercel=IS_VERCEL)
 
 
 # ============================================================
@@ -207,13 +357,7 @@ def download():
     reset_download_status()
 
     try:
-        thread = Thread(
-            target=downdload_process,
-            args=(movie,),
-            daemon=True
-        )
-        thread.start()
-        thread.join()
+        downdload_process(movie)
     except Exception:
         flash(f'Processing failed for "{movie}". Please try again.')
         return redirect(url_for("home"))
@@ -226,13 +370,18 @@ def download():
         flash(f'Movie "{movie}" was not found or processing failed. Please try another title.')
         return redirect(url_for("home"))
 
+    movie_token = _serialize_stage1(data)
+
     print("AVAILABLE QUALITIES:", counts)
     print("=" * 60)
 
     return render_template(
         "index1.html",
         movie=movie,
-        counts=counts
+        counts=counts,
+        movie_token=movie_token,
+        poster=getattr(data, "poster", None),
+        is_vercel=IS_VERCEL,
     )
 
 
@@ -246,6 +395,7 @@ def select_quality():
 
     movie = request.form.get("movie", "").strip()
     quality = request.form.get("quality", "").strip()
+    movie_token = request.form.get("movie_token", "").strip()
 
     print()
     print("=" * 60)
@@ -272,8 +422,12 @@ def select_quality():
             "redirect": url_for("home")
         }), 400
 
+    # Try warm instance cache first; fall back to stateless signed token (essential for Vercel)
     with data_lock:
         data = current_data
+
+    if data is None or getattr(data, "movie_name", "").strip().lower() != movie.lower():
+        data = _restore_stage1(movie_token)
 
     if data is None:
         msg = "Movie session expired. Please search again."
@@ -312,6 +466,7 @@ def select_quality():
     bg_poster = getattr(data, "bg_poster", None)
     details = getattr(data, "details", {}) or {}
     final_link = getattr(data, "f_link", None)
+    movie_title = details.get("Movie") or getattr(data, "movie_name", movie)
 
     print("--------------------------------")
     print("Final Link:", final_link)
@@ -332,15 +487,24 @@ def select_quality():
     with data_lock:
         current_data = data
 
+    details_token = _serialize_details(
+        movie=movie_title,
+        quality=quality,
+        poster=poster,
+        bg_poster=bg_poster,
+        details=details,
+        final_link=final_link,
+    )
+
     return jsonify({
         "success": True,
-        "movie": movie,
+        "movie": movie_title,
         "quality": quality,
         "poster": poster,
         "bg_poster": bg_poster,
         "details": details,
         "link": final_link,
-        "next": "/movie_details"
+        "next": url_for("movie_details", t=details_token)
     })
 
 
@@ -350,19 +514,30 @@ def select_quality():
 
 @app.route("/movie_details")
 def movie_details():
-    with data_lock:
-        data = current_data
+    token = request.args.get("t", "").strip()
+    token_data = _decode_state(token) if token else None
 
-    if data is None or not getattr(data, "f_link", None):
-        flash("Movie not found or session expired. Please search again.")
-        return redirect(url_for("home"))
+    if token_data and token_data.get("l"):
+        movie_title = token_data.get("m") or "Movie"
+        poster = token_data.get("p")
+        bg_poster = token_data.get("b")
+        details = token_data.get("d") or {}
+        quality = token_data.get("q") or ""
+        final_link = token_data.get("l")
+    else:
+        with data_lock:
+            data = current_data
 
-    poster = getattr(data, "poster", None)
-    bg_poster = getattr(data, "bg_poster", None)
-    details = getattr(data, "details", {}) or {}
-    quality = getattr(data, "quality", "")
-    final_link = getattr(data, "f_link", None)
-    movie_title = details.get("Movie") or getattr(data, "movie_name", "Movie")
+        if data is None or not getattr(data, "f_link", None):
+            flash("Movie not found or session expired. Please search again.")
+            return redirect(url_for("home"))
+
+        poster = getattr(data, "poster", None)
+        bg_poster = getattr(data, "bg_poster", None)
+        details = getattr(data, "details", {}) or {}
+        quality = getattr(data, "quality", "")
+        final_link = getattr(data, "f_link", None)
+        movie_title = details.get("Movie") or getattr(data, "movie_name", "Movie")
 
     with download_lock:
         status_snapshot = download_status.copy()
@@ -375,12 +550,13 @@ def movie_details():
         details=details,
         quality=quality,
         link=final_link,
-        download_status=status_snapshot
+        download_status=status_snapshot,
+        is_vercel=IS_VERCEL,
     )
 
 
 # ============================================================
-# RUN DOWNLOAD
+# RUN DOWNLOAD (Localhost / dedicated server only)
 # ============================================================
 
 def run_download():
@@ -477,6 +653,13 @@ def run_download():
 
 @app.route("/start_download", methods=["POST"])
 def start_download():
+    if IS_VERCEL:
+        return jsonify({
+            "success": False,
+            "vercel_mode": True,
+            "error": "Cloud/mobile mode uses Direct Download to save straight to your device."
+        }), 200
+
     with data_lock:
         data = current_data
 
@@ -574,7 +757,8 @@ def status():
         qualities = list(base_data)
     return jsonify({
         "qualities": qualities,
-        "download": current_status
+        "download": current_status,
+        "environment": "vercel" if IS_VERCEL else "local",
     })
 
 
@@ -591,7 +775,8 @@ def downloads_page():
         "downloads.html",
         files=files,
         folder=folder,
-        active_status=active_status
+        active_status=active_status,
+        is_vercel=IS_VERCEL,
     )
 
 

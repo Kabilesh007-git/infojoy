@@ -3,7 +3,10 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#06070c">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>INFOJOY — Infinity of Joy</title>
     <meta name="description" content="Discover movies, explore cinematic details, and download in your preferred quality with INFOJOY.">
 
@@ -153,6 +156,12 @@
                         </button>
                     </div>
                 </form>
+
+                <div class="recent-searches" id="recentSearches" aria-label="Recent searches" style="display:none;">
+                    <span class="recent-label">Recent:</span>
+                    <div class="recent-chips" id="recentChips"></div>
+                    <button type="button" class="recent-clear" id="clearRecent" title="Clear recent searches">Clear</button>
+                </div>
 
                 <div class="message{% if message %} visible{% endif %}" id="message" role="alert">
                     {% if message %}{{ message }}{% endif %}
@@ -423,6 +432,19 @@
         </div>
     </footer>
 
+    <!-- SEARCHING OVERLAY -->
+    <div class="search-overlay" id="searchOverlay" aria-hidden="true" role="status" aria-live="polite">
+        <div class="search-overlay-card">
+            <div class="overlay-spinner" aria-hidden="true"></div>
+            <h3 id="overlayTitle">Searching INFOJOY...</h3>
+            <p id="overlayStep">Scanning editions and latest releases...</p>
+            <div class="overlay-progress"><div class="overlay-progress-bar"></div></div>
+        </div>
+    </div>
+
+    <!-- TOAST -->
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
     <script>
         const menuButton = document.getElementById("menuButton");
         const closeMenu = document.getElementById("closeMenu");
@@ -461,15 +483,138 @@
         const movieInput = document.getElementById("movie");
         const searchButton = document.getElementById("searchButton");
         const message = document.getElementById("message");
+        const searchOverlay = document.getElementById("searchOverlay");
+        const overlayTitle = document.getElementById("overlayTitle");
+        const overlayStep = document.getElementById("overlayStep");
+        const toast = document.getElementById("toast");
+        const recentWrap = document.getElementById("recentSearches");
+        const recentChips = document.getElementById("recentChips");
+        const clearRecentBtn = document.getElementById("clearRecent");
         const defaultButtonHTML = searchButton.innerHTML;
+        const RECENT_KEY = "infojoy_recent_searches";
+        let overlayTimer = null;
+        let toastTimer = null;
+
+        function showToast(text) {
+            if (!toast) return;
+            toast.textContent = text;
+            toast.classList.add("show");
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => toast.classList.remove("show"), 2600);
+        }
+
+        function loadRecentSearches() {
+            try {
+                const raw = localStorage.getItem(RECENT_KEY);
+                const list = raw ? JSON.parse(raw) : [];
+                return Array.isArray(list) ? list.slice(0, 6) : [];
+            } catch (e) {
+                return [];
+            }
+        }
+
+        function saveRecentSearch(term) {
+            const clean = (term || "").trim();
+            if (!clean) return;
+            try {
+                const list = loadRecentSearches().filter(item => item.toLowerCase() !== clean.toLowerCase());
+                list.unshift(clean);
+                localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 6)));
+            } catch (e) {}
+        }
+
+        function renderRecentSearches() {
+            if (!recentWrap || !recentChips) return;
+            const list = loadRecentSearches();
+            recentChips.innerHTML = "";
+            if (!list.length) {
+                recentWrap.style.display = "none";
+                return;
+            }
+            recentWrap.style.display = "flex";
+            list.forEach(item => {
+                const chip = document.createElement("button");
+                chip.type = "button";
+                chip.className = "recent-chip";
+                chip.textContent = item;
+                chip.addEventListener("click", () => {
+                    movieInput.value = item;
+                    startSearchSubmit(item);
+                });
+                recentChips.appendChild(chip);
+            });
+        }
+
+        if (clearRecentBtn) {
+            clearRecentBtn.addEventListener("click", () => {
+                try { localStorage.removeItem(RECENT_KEY); } catch (e) {}
+                renderRecentSearches();
+                showToast("Recent searches cleared");
+            });
+        }
+
+        renderRecentSearches();
+
+        function showSearchingOverlay(movieName) {
+            if (!searchOverlay) return;
+            const steps = [
+                "Scanning editions and latest releases...",
+                "Checking high-quality formats...",
+                "Fetching TMDB posters & details..."
+            ];
+            let stepIdx = 0;
+            overlayTitle.textContent = `Finding "${movieName}"`;
+            overlayStep.textContent = steps[0];
+            searchOverlay.classList.add("active");
+            searchOverlay.setAttribute("aria-hidden", "false");
+            clearInterval(overlayTimer);
+            overlayTimer = setInterval(() => {
+                stepIdx = (stepIdx + 1) % steps.length;
+                overlayStep.textContent = steps[stepIdx];
+            }, 2200);
+        }
+
+        function hideSearchingOverlay() {
+            if (!searchOverlay) return;
+            clearInterval(overlayTimer);
+            searchOverlay.classList.remove("active");
+            searchOverlay.setAttribute("aria-hidden", "true");
+        }
+
+        function startSearchSubmit(movieName) {
+            const clean = (movieName || movieInput.value || "").trim();
+            if (!clean) {
+                message.textContent = "Please enter a movie name.";
+                message.classList.add("visible");
+                movieInput.focus();
+                return false;
+            }
+            movieInput.value = clean;
+            saveRecentSearch(clean);
+            searchButton.disabled = true;
+            searchButton.innerHTML = `
+                <span class="loading-spinner"></span>
+                <span>Searching...</span>
+            `;
+            showSearchingOverlay(clean);
+            if (typeof movieForm.requestSubmit === "function") {
+                movieForm.submit();
+            } else {
+                movieForm.submit();
+            }
+            return true;
+        }
 
         window.addEventListener("pageshow", function() {
             searchButton.disabled = false;
             searchButton.innerHTML = defaultButtonHTML;
+            hideSearchingOverlay();
+            renderRecentSearches();
         });
 
         movieForm.addEventListener("submit", function(event) {
-            if (!movieInput.value.trim()) {
+            const val = movieInput.value.trim();
+            if (!val) {
                 event.preventDefault();
                 message.textContent = "Please enter a movie name.";
                 message.classList.add("visible");
@@ -477,11 +622,22 @@
                 return;
             }
 
+            saveRecentSearch(val);
             searchButton.disabled = true;
             searchButton.innerHTML = `
                 <span class="loading-spinner"></span>
                 <span>Searching...</span>
             `;
+            showSearchingOverlay(val);
+        });
+
+        // Press "/" anywhere outside an input to jump to search
+        document.addEventListener("keydown", function(event) {
+            if (event.key === "/" && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) {
+                event.preventDefault();
+                movieForm.scrollIntoView({ behavior: "smooth", block: "center" });
+                movieInput.focus();
+            }
         });
 
         movieInput.addEventListener("input", function() {
@@ -490,16 +646,26 @@
         });
 
         document.querySelectorAll(".movie-select").forEach(button => {
-            button.addEventListener("click", function() {
+            button.addEventListener("click", function(event) {
+                event.stopPropagation();
                 const movieName = this.dataset.movie;
                 movieInput.value = movieName;
                 message.textContent = "";
                 message.classList.remove("visible");
+                showToast(`Loaded "${movieName}"`);
                 movieForm.scrollIntoView({
                     behavior: "smooth",
                     block: "center"
                 });
-                movieInput.focus();
+                setTimeout(() => movieInput.focus(), 300);
+            });
+        });
+
+        // Make entire trending card clickable on touch & desktop devices
+        document.querySelectorAll(".movie-card").forEach(card => {
+            card.addEventListener("click", function() {
+                const btn = this.querySelector(".movie-select");
+                if (btn) btn.click();
             });
         });
 
