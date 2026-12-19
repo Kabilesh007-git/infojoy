@@ -2,6 +2,7 @@ import base64
 import json
 import os
 import sys
+import time
 import traceback
 import zlib
 from datetime import datetime
@@ -35,7 +36,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from processing_unit import rg
-from downloader import MovieDownloader, get_download_folder
+from downloader import MovieDownloader, get_download_folder, probe_download_url
 
 
 # ============================================================
@@ -47,16 +48,31 @@ IS_VERCEL = (
     or os.getenv("VERCEL_ENV") is not None
 )
 
+_PUBLIC_STATIC = os.path.join(BASE_DIR, "public", "static")
+_STATIC_DIR = _PUBLIC_STATIC if os.path.isdir(_PUBLIC_STATIC) else os.path.join(BASE_DIR, "static")
+
 app = Flask(
     __name__,
     template_folder=os.path.join(BASE_DIR, "templates"),
-    static_folder=os.path.join(BASE_DIR, "static")
+    static_folder=_STATIC_DIR,
+    static_url_path="/static",
 )
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "infojoy-cinema-session-secret")
 app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=IS_VERCEL,
+    SEND_FILE_MAX_AGE_DEFAULT=31536000,
 )
+
+
+@app.after_request
+def _add_perf_headers(response):
+    path = request.path or ""
+    if path.startswith("/static/"):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif path in ("/download_status", "/status", "/health", "/probe_link"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 # Signed stateless serializer so Vercel serverless invocations share movie state
 _serializer = URLSafeTimedSerializer(app.secret_key, salt="infojoy-state-v1")
@@ -66,7 +82,7 @@ STATE_MAX_AGE = 60 * 60 * 4  # 4 hours
 def _encode_state(payload: dict) -> str:
     """Compress and cryptographically sign a JSON-serializable state dict."""
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    compressed = base64.urlsafe_b64encode(zlib.compress(raw, level=3)).decode("ascii")
+    compressed = base64.urlsafe_b64encode(zlib.compress(raw, level=6)).decode("ascii")
     return _serializer.dumps(compressed)
 
 
@@ -152,6 +168,7 @@ def _restore_stage1(token: str):
         return None
 
     data = rg(payload["m"], "360")
+    data.start_time = time.time()
     data.dow_pc = _YearStub(payload.get("y"))
     data.poster = payload.get("p")
     data.bg_poster = payload.get("b")
@@ -269,7 +286,37 @@ def health():
 
 @app.route("/google270a3b9c6e96d6b4.html")
 def google_verification():
+    public_file = os.path.join(BASE_DIR, "public", "google270a3b9c6e96d6b4.html")
+    if os.path.isfile(public_file):
+        return send_from_directory(os.path.join(BASE_DIR, "public"), "google270a3b9c6e96d6b4.html")
     return send_from_directory(BASE_DIR, "google270a3b9c6e96d6b4.html")
+
+
+@app.route("/probe_link", methods=["POST"])
+def probe_link():
+    """Fast single-trip probe to check final URL, real file size, Range support, and CORS."""
+    payload = request.get_json(silent=True) or request.form
+    url = (payload.get("url") or "").strip()
+    if not url:
+        return jsonify({"ok": False, "error": "URL is required"}), 400
+    try:
+        final_url, total_size, supports_ranges, content_type, cors_origin = probe_download_url(
+            url,
+            timeout=(5, 7),
+        )
+        return jsonify({
+            "ok": True,
+            "final_url": final_url,
+            "total_size": total_size,
+            "size_display": _format_file_size(total_size) if total_size > 0 else "",
+            "supports_ranges": supports_ranges,
+            "content_type": content_type,
+            "cors_allowed": bool(cors_origin),
+        })
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 502
 
 
 # ============================================================
@@ -280,7 +327,12 @@ def google_verification():
 def home():
     flashed = get_flashed_messages()
     msg = flashed[0] if flashed else request.args.get("error", "")
-    return render_template("index.html", message=msg, is_vercel=IS_VERCEL)
+    return render_template(
+        "index.html",
+        message=msg,
+        is_vercel=IS_VERCEL,
+        turbo_workers=MovieDownloader.DEFAULT_WORKERS,
+    )
 
 
 # ============================================================
@@ -468,7 +520,12 @@ def select_quality():
     final_link = getattr(data, "f_link", None)
     movie_title = details.get("Movie") or getattr(data, "movie_name", movie)
 
-    print("Movie:", movie_title, "| Quality:", quality, "| Final Link:", final_link)
+    print("--------------------------------")
+    print("Final Link:", final_link)
+    print("Poster:", poster)
+    print("Background:", bg_poster)
+    print("Details:", details)
+    print("--------------------------------")
 
     if not ok or not final_link:
         msg = "Final download link could not be resolved for this movie."
@@ -547,6 +604,7 @@ def movie_details():
         link=final_link,
         download_status=status_snapshot,
         is_vercel=IS_VERCEL,
+        turbo_workers=MovieDownloader.DEFAULT_WORKERS,
     )
 
 
@@ -826,6 +884,5 @@ if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
         port=5000,
-        debug=True,
-        threaded=True,
+        debug=True
     )
