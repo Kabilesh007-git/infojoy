@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#06070c">
+    <title>About INFOJOY — Infinity of Joy Official Website</title>
+    <meta name="description" content="Learn about INFOJOY — Infinity of Joy, the official dark cinema movie discovery platform built for speed, clean design, and rich movie metadata.">
+    <meta name="keywords" content="INFOJOY, INFOJOY Official Website, INFOJOY Infinity of Joy, About INFOJOY, INFOJOY Movie Platform">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="{{ site_url }}/about">
+    {% if google_site_verification %}
+    <meta name="google-site-verification" content="{{ google_site_verification }}">
+    {% endif %}
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="INFOJOY">
+    <meta property="og:title" content="About INFOJOY — Infinity of Joy">
+    <meta property="og:description" content="Learn how INFOJOY brings intelligent movie discovery, rich metadata, and fast downloads together.">
+    <meta property="og:url" content="{{ site_url }}/about">
+    <meta property="og:image" content="{{ site_url }}{{ url_for('static', filename='images/favicon.svg') }}">
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="About INFOJOY — Infinity of Joy">
+    <meta name="twitter:description" content="INFOJOY — Infinity of Joy is a modern movie discovery platform built with Python Flask and Vercel.">
+    <meta name="twitter:image" content="{{ site_url }}{{ url_for('static', filename='images/favicon.svg') }}">
+
+    <!-- Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "AboutPage",
+      "name": "About INFOJOY",
+      "url": "{{ site_url }}/about",
+      "description": "About INFOJOY — Infinity of Joy, the official movie discovery platform.",
+      "mainEntity": {
+        "@type": "Organization",
+        "name": "INFOJOY",
+        "alternateName": "INFOJOY — Infinity of Joy",
+        "url": "{{ site_url }}/",
+        "logo": "{{ site_url }}{{ url_for('static', filename='images/favicon.svg') }}",
+        "sameAs": [
+          "https://github.com/Kabilesh007-git/infojoy"
+        ]
+      }
+    }
+    </script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+    <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=50">
+</head>
+
+<body>
+    <div class="ambient ambient-purple" aria-hidden="true"></div>
+    <div class="ambient ambient-blue" aria-hidden="true"></div>
+    <div class="ambient ambient-cyan" aria-hidden="true"></div>
+
+    <header class="header">
+        <nav class="navbar" aria-label="Main navigation">
+            <a href="/" class="logo">
+                <span class="logo-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                    </svg>
+                </span>
+                <span>INFO<span class="gradient-text">JOY</span></span>
+            </a>
+
+            <div class="nav-links">
+                <a href="/">Home</a>
+                <a href="/#trending">Trending</a>
+                <a href="/features">Features</a>
+                <a href="/about" class="nav-active">About</a>
+                <a href="/downloads" class="nav-pill">Downloads</a>
+            </div>
+        </nav>
+    </header>
+
+    <main>
+        <section class="about-section" style="padding-top: 140px; min-height: 75vh;">
+            <div class="about-content">
+                <span class="section-label">ABOUT INFOJOY</span>
+                <h1>Infinity of <span class="gradient-text">Joy.</span></h1>
+                <p>
+                    INFOJOY is a modern movie discovery platform built for clarity, speed, and a refined dark cinema experience.
+                    Search titles, browse rich TMDB posters and backdrops, compare available resolutions, and download directly with real-time progress tracking.
+                </p>
+                <p>
+                    Source code and updates are maintained openly on
+                    <a href="https://github.com/Kabilesh007-git/infojoy" target="_blank" rel="noopener noreferrer" style="color: #7c8cff;">GitHub</a>.
+                </p>
+
+                <div style="margin-top: 28px; display: flex; gap: 16px; flex-wrap: wrap;">
+                    <a href="/" class="primary-button">
+                        <span>Explore INFOJOY</span>
+                    </a>
+                    <a href="/features" class="secondary-button">
+                        <span>View Features</span>
+                    </a>
+                </div>
+            </div>
+
+            <div class="about-visual" aria-hidden="true">
+                <div class="visual-circle circle-one"></div>
+                <div class="visual-circle circle-two"></div>
+                <div class="visual-logo">
+                    INFO<span>JOY</span>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <footer class="footer">
+        <div class="footer-top">
+            <a href="/" class="logo">
+                <span class="logo-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                    </svg>
+                </span>
+                <span>INFO<span class="gradient-text">JOY</span></span>
+            </a>
+            <p>Discover more. Download faster.</p>
+        </div>
+        <div class="footer-bottom">
+            <span>© <span id="year"></span> INFOJOY. All rights reserved.</span>
+            <span>
+                <a href="/" style="color:inherit;text-decoration:none;margin-right:16px;">Home</a>
+                <a href="/features" style="color:inherit;text-decoration:none;margin-right:16px;">Features</a>
+                INFINITY OF JOY
+            </span>
+        </div>
+    </footer>
+
+    <script>
+        document.getElementById("year").textContent = new Date().getFullYear();
+    </script>
+</body>
+</html>

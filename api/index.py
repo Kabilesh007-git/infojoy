@@ -1,14 +1,20 @@
 import base64
+import ipaddress
 import json
 import os
+import re
+import socket
 import sys
 import traceback
 import zlib
-from datetime import datetime
+from datetime import datetime, timezone
 from threading import Thread, Lock
+from urllib.parse import urlparse
 
+import requests
 from flask import (
     Flask,
+    Response,
     render_template,
     request,
     jsonify,
@@ -281,6 +287,76 @@ def favicon():
     return "", 204
 
 
+SITE_URL = os.getenv("INFOJOY_SITE_URL", "https://infojoy.vercel.app").rstrip("/")
+GOOGLE_SITE_VERIFICATION = os.getenv("GOOGLE_SITE_VERIFICATION", "").strip()
+PROXY_MAX_CHUNK_BYTES = 3 * 1024 * 1024  # 3 MB cap to stay safely under Vercel 4.5 MB payload limit
+
+
+@app.context_processor
+def inject_seo_globals():
+    return {
+        "site_url": SITE_URL,
+        "google_site_verification": GOOGLE_SITE_VERIFICATION,
+    }
+
+
+def _is_safe_proxy_url(url: str) -> bool:
+    """Block non-HTTP(S) schemes and private/loopback/metadata hosts."""
+    if not url:
+        return False
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        return False
+    blocked_names = {
+        "localhost",
+        "metadata.google.internal",
+        "metadata.goog",
+        "169.254.169.254",
+    }
+    if hostname in blocked_names or hostname.endswith(".local"):
+        return False
+    try:
+        ip = ipaddress.ip_address(hostname)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    except ValueError:
+        try:
+            resolved = socket.getaddrinfo(hostname, None, proto=socket.IPPROTO_TCP)
+            for _, _, _, _, sockaddr in resolved:
+                ip = ipaddress.ip_address(sockaddr[0])
+                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                    return False
+        except OSError:
+            return False
+    return True
+
+
+def _proxy_headers(url: str, range_header: str = None) -> dict:
+    parsed = urlparse(url)
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/142.0.0.0 Safari/537.36"
+        ),
+        "Accept": "*/*",
+        "Accept-Encoding": "identity",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Connection": "close",
+    }
+    if parsed.scheme and parsed.netloc:
+        headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}/"
+    if range_header:
+        headers["Range"] = range_header
+    return headers
+
+
 @app.route("/google270a3b9c6e96d6b4.html")
 def google_verification():
     public_dir = os.path.join(BASE_DIR, "public")
@@ -289,8 +365,177 @@ def google_verification():
     return send_from_directory(BASE_DIR, "google270a3b9c6e96d6b4.html")
 
 
+@app.route("/robots.txt")
+def robots_txt():
+    lines = [
+        "User-agent: *",
+        "Allow: /",
+        "Allow: /features",
+        "Allow: /about",
+        "Disallow: /downdload",
+        "Disallow: /select_quality",
+        "Disallow: /movie_details",
+        "Disallow: /start_download",
+        "Disallow: /cancel_download",
+        "Disallow: /download_status",
+        "Disallow: /status",
+        "Disallow: /download_file/",
+        "Disallow: /delete_file",
+        "Disallow: /web_stream_chunk",
+        "Disallow: /health",
+        "Disallow: /downloads",
+        "",
+        f"Sitemap: {SITE_URL}/sitemap.xml",
+    ]
+    return Response("\n".join(lines) + "\n", mimetype="text/plain; charset=utf-8")
+
+
+@app.route("/sitemap.xml")
+def sitemap_xml():
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    pages = [
+        (f"{SITE_URL}/", "daily", "1.0"),
+        (f"{SITE_URL}/features", "weekly", "0.8"),
+        (f"{SITE_URL}/about", "monthly", "0.8"),
+    ]
+    xml_parts = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ]
+    for loc, changefreq, priority in pages:
+        xml_parts.extend([
+            "  <url>",
+            f"    <loc>{loc}</loc>",
+            f"    <lastmod>{today}</lastmod>",
+            f"    <changefreq>{changefreq}</changefreq>",
+            f"    <priority>{priority}</priority>",
+            "  </url>",
+        ])
+    xml_parts.append("</urlset>")
+    return Response("\n".join(xml_parts) + "\n", mimetype="application/xml; charset=utf-8")
+
+
+@app.route("/web_stream_chunk")
+def web_stream_chunk():
+    """Signed same-origin HTTP Range chunk proxy to bypass third-party CORS on web downloads."""
+    token = request.args.get("t", "").strip()
+    token_data = _decode_state(token) if token else None
+    if not token_data or not token_data.get("l"):
+        return jsonify({"ok": False, "error": "Invalid or expired download session."}), 403
+
+    target_url = str(token_data["l"]).strip()
+    if not _is_safe_proxy_url(target_url):
+        return jsonify({"ok": False, "error": "Unsupported media host."}), 403
+
+    probe = request.args.get("probe") == "1"
+    if probe:
+        try:
+            with requests.get(
+                target_url,
+                headers=_proxy_headers(target_url, "bytes=0-0"),
+                stream=True,
+                timeout=(8, 12),
+                allow_redirects=True,
+            ) as resp:
+                content_type = (resp.headers.get("Content-Type") or "").lower()
+                if "text/html" in content_type:
+                    return jsonify({
+                        "ok": False,
+                        "status": resp.status_code,
+                        "error": "Media server returned a web page instead of a video file.",
+                    }), 502
+
+                supports_ranges = resp.status_code == 206
+                total_bytes = 0
+                if supports_ranges:
+                    cr = resp.headers.get("Content-Range") or ""
+                    if "/" in cr:
+                        total_part = cr.rsplit("/", 1)[-1].strip()
+                        if total_part.isdigit():
+                            total_bytes = int(total_part)
+                elif resp.ok:
+                    cl = resp.headers.get("Content-Length") or ""
+                    if cl.strip().isdigit():
+                        total_bytes = int(cl.strip())
+
+                return jsonify({
+                    "ok": resp.status_code in (200, 206),
+                    "status": resp.status_code,
+                    "supports_ranges": supports_ranges,
+                    "total": total_bytes,
+                    "content_type": content_type or "video/mp4",
+                }), 200 if resp.status_code in (200, 206) else 502
+        except requests.RequestException as e:
+            return jsonify({"ok": False, "error": f"Upstream media server unreachable: {e}"}), 502
+
+    range_header = (request.headers.get("Range") or "").strip()
+    match = re.fullmatch(r"bytes=(\d+)-(\d+)", range_header)
+    if not match:
+        return jsonify({"ok": False, "error": "A bounded Range header is required."}), 400
+
+    start = int(match.group(1))
+    end = int(match.group(2))
+    if end < start:
+        return jsonify({"ok": False, "error": "Invalid byte range."}), 400
+    if (end - start + 1) > PROXY_MAX_CHUNK_BYTES:
+        end = start + PROXY_MAX_CHUNK_BYTES - 1
+
+    try:
+        upstream = requests.get(
+            target_url,
+            headers=_proxy_headers(target_url, f"bytes={start}-{end}"),
+            stream=True,
+            timeout=(10, 45),
+            allow_redirects=True,
+        )
+    except requests.RequestException as e:
+        return jsonify({"ok": False, "error": f"Media stream error: {e}"}), 502
+
+    if upstream.status_code not in (200, 206):
+        status_code = upstream.status_code
+        upstream.close()
+        return jsonify({"ok": False, "error": f"Media server returned HTTP {status_code}"}), 502
+
+    content_type = (upstream.headers.get("Content-Type") or "video/mp4").strip()
+    if "text/html" in content_type.lower():
+        upstream.close()
+        return jsonify({"ok": False, "error": "Media server returned HTML instead of video."}), 502
+
+    chunks = []
+    bytes_read = 0
+    max_len = end - start + 1
+    try:
+        for chunk in upstream.iter_content(chunk_size=128 * 1024):
+            if not chunk:
+                continue
+            remaining = max_len - bytes_read
+            if remaining <= 0:
+                break
+            if len(chunk) > remaining:
+                chunk = chunk[:remaining]
+            chunks.append(chunk)
+            bytes_read += len(chunk)
+    finally:
+        upstream.close()
+
+    data_bytes = b"".join(chunks)
+    resp_headers = {
+        "Content-Type": content_type,
+        "Content-Length": str(len(data_bytes)),
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if upstream.headers.get("Content-Range"):
+        resp_headers["Content-Range"] = upstream.headers["Content-Range"]
+    else:
+        resp_headers["Content-Range"] = f"bytes {start}-{start + max(0, len(data_bytes) - 1)}/*"
+
+    return Response(data_bytes, status=206 if upstream.status_code == 206 else 200, headers=resp_headers)
+
+
 # ============================================================
-# HOME
+# HOME & PUBLIC SEO PAGES
 # ============================================================
 
 @app.route("/")
@@ -298,6 +543,16 @@ def home():
     flashed = get_flashed_messages()
     msg = flashed[0] if flashed else request.args.get("error", "")
     return render_template("index.html", message=msg, is_vercel=IS_VERCEL)
+
+
+@app.route("/features")
+def features():
+    return render_template("features.html", is_vercel=IS_VERCEL)
+
+
+@app.route("/about")
+def about():
+    return render_template("about.html", is_vercel=IS_VERCEL)
 
 
 # ============================================================

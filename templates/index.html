@@ -7,8 +7,58 @@
     <meta name="theme-color" content="#06070c">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <title>INFOJOY — Infinity of Joy</title>
-    <meta name="description" content="Discover movies, explore cinematic details, and download in your preferred quality with INFOJOY.">
+    <title>INFOJOY — Infinity of Joy | Official Movie Platform</title>
+    <meta name="description" content="INFOJOY (Infinity of Joy) is the official movie discovery platform. Search movies, explore rich TMDB posters and details, choose your preferred quality, and download fast.">
+    <meta name="keywords" content="INFOJOY, INFOJOY Official Website, INFOJOY Infinity of Joy, INFOJOY Movies, INFOJOY Movie Platform, movie discovery">
+    <meta name="robots" content="index, follow">
+    <meta name="author" content="INFOJOY">
+    <link rel="canonical" href="{{ site_url }}/">
+    {% if google_site_verification %}
+    <meta name="google-site-verification" content="{{ google_site_verification }}">
+    {% endif %}
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="INFOJOY">
+    <meta property="og:title" content="INFOJOY — Infinity of Joy | Official Movie Platform">
+    <meta property="og:description" content="Discover movies, explore cinematic details and artwork, choose your preferred resolution, and enjoy fast downloads with INFOJOY.">
+    <meta property="og:url" content="{{ site_url }}/">
+    <meta property="og:image" content="{{ site_url }}{{ url_for('static', filename='images/favicon.svg') }}">
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="INFOJOY — Infinity of Joy | Official Movie Platform">
+    <meta name="twitter:description" content="INFOJOY is the official movie discovery platform for exploring rich cinema details and fast quality selection.">
+    <meta name="twitter:image" content="{{ site_url }}{{ url_for('static', filename='images/favicon.svg') }}">
+
+    <!-- Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "WebSite",
+          "@id": "{{ site_url }}/#website",
+          "url": "{{ site_url }}/",
+          "name": "INFOJOY",
+          "alternateName": ["INFOJOY — Infinity of Joy", "INFOJOY Official Website", "INFOJOY Movies"],
+          "description": "Official INFOJOY movie discovery platform for exploring rich cinema details, editions, and fast downloads.",
+          "inLanguage": "en"
+        },
+        {
+          "@type": "Organization",
+          "@id": "{{ site_url }}/#organization",
+          "name": "INFOJOY",
+          "alternateName": "INFOJOY — Infinity of Joy",
+          "url": "{{ site_url }}/",
+          "logo": "{{ site_url }}{{ url_for('static', filename='images/favicon.svg') }}",
+          "sameAs": [
+            "https://github.com/Kabilesh007-git/infojoy"
+          ]
+        }
+      ]
+    }
+    </script>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -40,8 +90,8 @@
             <div class="nav-links">
                 <a href="/" class="nav-active">Home</a>
                 <a href="#trending">Trending</a>
-                <a href="#categories">Categories</a>
-                <a href="#about">About</a>
+                <a href="/features">Features</a>
+                <a href="/about">About</a>
                 <a href="/downloads" class="nav-pill">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -89,7 +139,11 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
                 <span>Categories</span>
             </a>
-            <a href="#about">
+            <a href="/features">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+                <span>Features</span>
+            </a>
+            <a href="/about">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg>
                 <span>About</span>
             </a>
@@ -428,7 +482,11 @@
 
         <div class="footer-bottom">
             <span>© <span id="year"></span> INFOJOY. All rights reserved.</span>
-            <span>INFINITY OF JOY</span>
+            <span>
+                <a href="/features" style="color:inherit;text-decoration:none;margin-right:16px;">Features</a>
+                <a href="/about" style="color:inherit;text-decoration:none;margin-right:16px;">About</a>
+                INFINITY OF JOY
+            </span>
         </div>
     </footer>
 
