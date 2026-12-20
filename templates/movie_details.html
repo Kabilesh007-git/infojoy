@@ -257,7 +257,7 @@
                         {% endif %}
 
                         {% if link %}
-                        <a href="{{ link }}" target="_blank" rel="noopener noreferrer" class="direct-link-btn" id="directFallbackBtn">
+                        <a href="{{ link }}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" class="direct-link-btn" id="directFallbackBtn">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
                                 <polyline points="15 3 21 3 21 9"></polyline>
@@ -371,6 +371,20 @@
             if (!name) name = "movie";
             if (!name.toLowerCase().endsWith(".mp4")) name += ".mp4";
             return name;
+        }
+
+        function triggerBrowserDirectDownload(url, filename) {
+            if (!url) return false;
+            const a = document.createElement("a");
+            a.href = url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.referrerPolicy = "no-referrer";
+            if (filename) a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            return true;
         }
 
         function formatDuration(seconds) {
@@ -594,6 +608,9 @@
                                     if (segResp.status !== 206) {
                                         throw new Error(`HTTP ${segResp.status}`);
                                     }
+                                    if (!segResp.body || typeof segResp.body.getReader !== "function") {
+                                        throw new Error("Streaming response body is unavailable.");
+                                    }
                                     const segReader = segResp.body.getReader();
                                     while (true) {
                                         const { done, value } = await segReader.read();
@@ -754,6 +771,7 @@
 
                 const totalSec = Math.max((performance.now() - startedAt) / 1000, 0.001);
                 const avgSpeedMb = (receivedBytes / totalSec) / (1024 * 1024);
+                const usedDirectDisk = Boolean(writable);
 
                 if (writable) {
                     await writable.close();
@@ -775,7 +793,7 @@
                 applyStatusUI({
                     status: "completed",
                     running: false,
-                    mode: writable ? "Web Stream (direct to disk)" : "Web Stream complete",
+                    mode: usedDirectDisk ? "Web Stream (direct to disk)" : "Web Stream complete",
                     percentage: 100,
                     downloaded: receivedBytes / (1024 * 1024),
                     total: (totalBytes || receivedBytes) / (1024 * 1024),
@@ -814,6 +832,23 @@
                 }
 
                 const isCorsOrNetwork = err instanceof TypeError;
+                if (isCorsOrNetwork && receivedBytes === 0 && MOVIE_DOWNLOAD_URL) {
+                    triggerBrowserDirectDownload(MOVIE_DOWNLOAD_URL, suggestedName);
+                    applyStatusUI({
+                        status: "redirected",
+                        running: false,
+                        mode: "Handed off to your browser download manager",
+                        percentage: 0,
+                        downloaded: 0,
+                        total: totalBytes / (1024 * 1024),
+                        speed: 0,
+                        elapsed: formatDuration((performance.now() - startedAt) / 1000),
+                        eta: "00:00",
+                        message: "This media server blocks in-page progress tracking (CORS), so the download was opened directly in your browser. If it did not start automatically, click 'Direct Link'."
+                    });
+                    return;
+                }
+
                 const message = isCorsOrNetwork
                     ? "This media server blocks in-page web downloads (CORS). Click 'Direct Link' to download through your browser."
                     : (err && err.message ? err.message : "Web download failed.");
@@ -894,6 +929,7 @@
                 downloading: "ACTIVE",
                 cancelling: "CANCELLING",
                 cancelled: "CANCELLED",
+                redirected: "STARTED",
                 completed: "COMPLETED",
                 error: "FAILED"
             };
@@ -906,6 +942,7 @@
                 downloading: "Downloading movie...",
                 cancelling: "Stopping streams & cleaning up...",
                 cancelled: "Download cancelled",
+                redirected: "Opened in browser download",
                 completed: "Download completed!",
                 error: "Download failed"
             };
@@ -950,6 +987,20 @@
                         ? `Saved to: ${data.filename}`
                         : "Movie downloaded successfully.",
                     "success"
+                );
+                return "done";
+            }
+
+            if (status === "redirected") {
+                polling = false;
+                cancelling = false;
+                elements.downloadBtn.disabled = false;
+                elements.downloadBtn.innerHTML = defaultBtnHTML;
+                elements.cancelBtn.style.display = "none";
+                elements.saveFileBtn.style.display = "none";
+                setFeedback(
+                    data.message || "Opened directly in your browser. If it did not start automatically, click 'Direct Link'.",
+                    "info"
                 );
                 return "done";
             }
