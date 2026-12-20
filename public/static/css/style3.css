@@ -444,6 +444,17 @@ button {
     background: #34d399;
 }
 
+.status-pill.status-redirected {
+    background: rgba(6, 214, 224, 0.14);
+    border-color: rgba(6, 214, 224, 0.4);
+    color: var(--cyan);
+}
+
+.status-pill.status-redirected .status-dot {
+    background: var(--cyan);
+    box-shadow: 0 0 8px var(--cyan);
+}
+
 .status-pill.status-error {
     background: rgba(239, 68, 68, 0.15);
     border-color: rgba(239, 68, 68, 0.4);

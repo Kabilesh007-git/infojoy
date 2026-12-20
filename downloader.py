@@ -533,10 +533,13 @@ class MovieDownloader:
         for t in threads:
             t.join()
 
-        if range_rejected.is_set() and not status_data.get("cancel_requested", False):
+        with lock:
+            cancel_requested = bool(status_data.get("cancel_requested", False))
+
+        if range_rejected.is_set() and not cancel_requested:
             raise _RangeNotSupportedError("Server ignored Range header")
 
-        if errors and not status_data.get("cancel_requested", False):
+        if errors and not cancel_requested:
             raise errors[0]
 
         return shared["downloaded"]
