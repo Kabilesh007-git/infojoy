@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#06070c">
+    <title>INFOJOY Features — Movie Discovery &amp; Multi-Stream Download Engine</title>
+    <meta name="description" content="Explore INFOJOY features including instant async movie discovery, rich TMDB posters and metadata, quality selection, and multi-stream turbo downloading.">
+    <meta name="keywords" content="INFOJOY features, INFOJOY Movies, INFOJOY Movie Platform, movie discovery, multi-stream downloader">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="{{ site_url }}/features">
+    {% if google_site_verification %}
+    <meta name="google-site-verification" content="{{ google_site_verification }}">
+    {% endif %}
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="INFOJOY">
+    <meta property="og:title" content="INFOJOY Features — Movie Discovery &amp; Multi-Stream Engine">
+    <meta property="og:description" content="Discover the speed and cinema features that power INFOJOY — Infinity of Joy.">
+    <meta property="og:url" content="{{ site_url }}/features">
+    <meta property="og:image" content="{{ site_url }}{{ url_for('static', filename='images/favicon.svg') }}">
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="INFOJOY Features — Movie Discovery &amp; Multi-Stream Engine">
+    <meta name="twitter:description" content="Instant async movie discovery, rich TMDB artwork, and accelerated multi-stream downloading on INFOJOY.">
+    <meta name="twitter:image" content="{{ site_url }}{{ url_for('static', filename='images/favicon.svg') }}">
+
+    <!-- Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebPage",
+      "name": "INFOJOY Features",
+      "url": "{{ site_url }}/features",
+      "description": "Features of INFOJOY — Infinity of Joy, including instant movie discovery, rich TMDB details, and accelerated downloading.",
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "INFOJOY",
+        "url": "{{ site_url }}/"
+      }
+    }
+    </script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+    <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=50">
+</head>
+
+<body>
+    <div class="ambient ambient-purple" aria-hidden="true"></div>
+    <div class="ambient ambient-blue" aria-hidden="true"></div>
+    <div class="ambient ambient-cyan" aria-hidden="true"></div>
+
+    <header class="header">
+        <nav class="navbar" aria-label="Main navigation">
+            <a href="/" class="logo">
+                <span class="logo-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                    </svg>
+                </span>
+                <span>INFO<span class="gradient-text">JOY</span></span>
+            </a>
+
+            <div class="nav-links">
+                <a href="/">Home</a>
+                <a href="/#trending">Trending</a>
+                <a href="/features" class="nav-active">Features</a>
+                <a href="/about">About</a>
+                <a href="/downloads" class="nav-pill">Downloads</a>
+            </div>
+        </nav>
+    </header>
+
+    <main>
+        <section class="features-section" style="padding-top: 130px; min-height: 75vh;">
+            <div class="section-header">
+                <div>
+                    <span class="section-label">PLATFORM CAPABILITIES</span>
+                    <h1>INFOJOY <span class="gradient-text">Features</span></h1>
+                    <p>Engineered from movie search to quality selection and high-speed downloads.</p>
+                </div>
+            </div>
+
+            <div class="features-grid">
+                <article class="feature-card">
+                    <div class="feature-icon purple">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="11" cy="11" r="7"></circle>
+                            <path d="m20 20-4-4"></path>
+                        </svg>
+                    </div>
+                    <h2>Instant Async Discovery</h2>
+                    <p>
+                        Scans release years and available editions concurrently so INFOJOY surfaces the right movie page quickly without manual browsing.
+                    </p>
+                </article>
+
+                <article class="feature-card">
+                    <div class="feature-icon blue">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+                        </svg>
+                    </div>
+                    <h2>Multi-Stream Turbo Engine</h2>
+                    <p>
+                        HTTP byte-range downloading accelerates transfers on desktop and uses a signed in-page web stream relay on cloud deployments with live speed, progress, and ETA.
+                    </p>
+                </article>
+
+                <article class="feature-card">
+                    <div class="feature-icon cyan">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+                            <line x1="8" y1="21" x2="16" y2="21"></line>
+                            <line x1="12" y1="17" x2="12" y2="21"></line>
+                        </svg>
+                    </div>
+                    <h2>Rich Cinema Metadata</h2>
+                    <p>
+                        Automatic TMDB posters, cinematic backdrops, ratings, runtime, cast, director, language, resolution, and file size presented cleanly.
+                    </p>
+                </article>
+            </div>
+
+            <div style="margin-top: 48px; display: flex; gap: 16px; flex-wrap: wrap;">
+                <a href="/" class="primary-button">
+                    <span>Search Movies Now</span>
+                </a>
+                <a href="/about" class="secondary-button">
+                    <span>About INFOJOY</span>
+                </a>
+            </div>
+        </section>
+    </main>
+
+    <footer class="footer">
+        <div class="footer-top">
+            <a href="/" class="logo">
+                <span class="logo-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                    </svg>
+                </span>
+                <span>INFO<span class="gradient-text">JOY</span></span>
+            </a>
+            <p>Discover more. Download faster.</p>
+        </div>
+        <div class="footer-bottom">
+            <span>© <span id="year"></span> INFOJOY. All rights reserved.</span>
+            <span>
+                <a href="/" style="color:inherit;text-decoration:none;margin-right:16px;">Home</a>
+                <a href="/about" style="color:inherit;text-decoration:none;margin-right:16px;">About</a>
+                INFINITY OF JOY
+            </span>
+        </div>
+    </footer>
+
+    <script>
+        document.getElementById("year").textContent = new Date().getFullYear();
+    </script>
+</body>
+</html>

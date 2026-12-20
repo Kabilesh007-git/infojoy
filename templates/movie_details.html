@@ -6,6 +6,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#06070c">
     <title>INFOJOY | {{ movie }}</title>
+    <meta name="description" content="Explore details and download options for {{ movie }} on INFOJOY — Infinity of Joy.">
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="canonical" href="{{ site_url }}/movie_details">
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -474,62 +477,106 @@
             const samples = [];
             let receivedBytes = 0;
             let totalBytes = 0;
+            let streamUrl = MOVIE_DOWNLOAD_URL;
+            let usingProxy = false;
+            const proxyBaseUrl = DETAILS_TOKEN
+                ? `/web_stream_chunk?t=${encodeURIComponent(DETAILS_TOKEN)}`
+                : "";
 
             try {
-                // Fast parallel Range probe when direct-to-disk writable is available
+                // Step 1: Probe direct CORS first (fastest, zero server bandwidth when allowed)
                 let supportsRanges = false;
-                if (writable) {
-                    try {
-                        const probeResp = await fetch(MOVIE_DOWNLOAD_URL, {
-                            method: "GET",
-                            headers: { Range: "bytes=0-0" },
-                            signal: webAbortController.signal,
-                            mode: "cors",
-                            credentials: "omit"
-                        });
-                        const probeType = (probeResp.headers.get("Content-Type") || "").toLowerCase();
-                        if (probeType.includes("text/html")) {
-                            throw new Error("The server returned a web page instead of a video file.");
-                        }
-                        if (probeResp.status === 206) {
-                            supportsRanges = true;
-                            const cr = probeResp.headers.get("Content-Range") || "";
-                            const slashIdx = cr.lastIndexOf("/");
-                            if (slashIdx !== -1) {
-                                const totalPart = cr.slice(slashIdx + 1).trim();
-                                if (/^\d+$/.test(totalPart)) totalBytes = parseInt(totalPart, 10);
-                            }
-                        } else if (probeResp.ok) {
-                            const cl = probeResp.headers.get("Content-Length");
-                            if (cl && /^\d+$/.test(cl.trim())) totalBytes = parseInt(cl.trim(), 10);
-                        }
-                        if (probeResp.body && typeof probeResp.body.cancel === "function") {
-                            probeResp.body.cancel().catch(() => {});
-                        }
-                    } catch (probeErr) {
-                        if (probeErr && probeErr.name === "AbortError") throw probeErr;
-                        // Re-throw HTML error, otherwise let single-stream fetch handle CORS/fallback
-                        if (probeErr && probeErr.message && probeErr.message.includes("web page")) throw probeErr;
+                let directCorsFailed = false;
+                try {
+                    const probeResp = await fetch(MOVIE_DOWNLOAD_URL, {
+                        method: "GET",
+                        headers: { Range: "bytes=0-0" },
+                        signal: webAbortController.signal,
+                        mode: "cors",
+                        credentials: "omit"
+                    });
+                    const probeType = (probeResp.headers.get("Content-Type") || "").toLowerCase();
+                    if (probeType.includes("text/html")) {
+                        throw new Error("The server returned a web page instead of a video file.");
                     }
+                    if (probeResp.status === 206) {
+                        supportsRanges = true;
+                        const cr = probeResp.headers.get("Content-Range") || "";
+                        const slashIdx = cr.lastIndexOf("/");
+                        if (slashIdx !== -1) {
+                            const totalPart = cr.slice(slashIdx + 1).trim();
+                            if (/^\d+$/.test(totalPart)) totalBytes = parseInt(totalPart, 10);
+                        }
+                    } else if (probeResp.ok) {
+                        const cl = probeResp.headers.get("Content-Length");
+                        if (cl && /^\d+$/.test(cl.trim())) totalBytes = parseInt(cl.trim(), 10);
+                    }
+                    if (probeResp.body && typeof probeResp.body.cancel === "function") {
+                        probeResp.body.cancel().catch(() => {});
+                    }
+                } catch (probeErr) {
+                    if (probeErr && probeErr.name === "AbortError") throw probeErr;
+                    if (probeErr && probeErr.message && probeErr.message.includes("web page")) throw probeErr;
+                    directCorsFailed = true;
                 }
 
-                // Multi-stream parallel Web Turbo (6x concurrent Range streams directly to disk)
-                const WEB_MULTIPART_MIN = 4 * 1024 * 1024;
-                if (writable && supportsRanges && totalBytes >= WEB_MULTIPART_MIN) {
-                    const workerCount = Math.min(6, Math.max(2, Math.floor(totalBytes / (4 * 1024 * 1024))));
-                    const segmentSize = 4 * 1024 * 1024;
+                // Step 2: If direct CORS is blocked, switch automatically to signed same-origin Range proxy
+                if (directCorsFailed && proxyBaseUrl) {
+                    applyStatusUI({
+                        status: "connecting",
+                        running: true,
+                        mode: "CORS blocked — connecting via INFOJOY web stream relay...",
+                        percentage: 0,
+                        downloaded: 0,
+                        total: 0,
+                        speed: 0,
+                        elapsed: formatDuration((performance.now() - startedAt) / 1000),
+                        eta: "00:00"
+                    });
+
+                    const proxyProbeResp = await fetch(`${proxyBaseUrl}&probe=1`, {
+                        method: "GET",
+                        signal: webAbortController.signal,
+                        cache: "no-store"
+                    });
+                    const proxyProbe = await proxyProbeResp.json().catch(() => ({}));
+                    if (proxyProbeResp.ok && proxyProbe && proxyProbe.ok && proxyProbe.supports_ranges && Number(proxyProbe.total) > 0) {
+                        usingProxy = true;
+                        streamUrl = proxyBaseUrl;
+                        supportsRanges = true;
+                        totalBytes = Number(proxyProbe.total);
+                    } else {
+                        throw new TypeError(proxyProbe && proxyProbe.error ? proxyProbe.error : "Relay unavailable");
+                    }
+                } else if (directCorsFailed && !proxyBaseUrl) {
+                    throw new TypeError("CORS blocked and no relay token available");
+                }
+
+                // Step 3: Multi-stream parallel Web Turbo (direct to disk via File System Access API)
+                const WEB_MULTIPART_MIN = 2 * 1024 * 1024;
+                const MAX_BLOB_BYTES = 450 * 1024 * 1024;
+                const canParallelWrite = Boolean(writable) && supportsRanges && totalBytes >= WEB_MULTIPART_MIN;
+                const canParallelBlob = !writable && usingProxy && supportsRanges && totalBytes > 0 && totalBytes <= MAX_BLOB_BYTES;
+
+                if (canParallelWrite || canParallelBlob) {
+                    const segmentSize = usingProxy ? (2 * 1024 * 1024) : (4 * 1024 * 1024);
+                    const maxWorkers = usingProxy ? 4 : 6;
+                    const workerCount = Math.min(maxWorkers, Math.max(1, Math.ceil(totalBytes / segmentSize)));
                     const segments = [];
                     for (let off = 0; off < totalBytes; off += segmentSize) {
                         segments.push([off, Math.min(totalBytes - 1, off + segmentSize - 1)]);
                     }
 
+                    const blobSegmentBuffers = canParallelBlob ? new Array(segments.length) : null;
                     let segIdx = 0;
                     let writeChain = Promise.resolve();
                     let writeError = null;
                     let pendingWrites = 0;
                     let lastUiUpdate = 0;
                     const streamStart = performance.now();
-                    const modeLabel = `Web Turbo (${workerCount}x streams)`;
+                    const modeLabel = usingProxy
+                        ? `Web Relay Turbo (${workerCount}x streams)`
+                        : `Web Turbo (${workerCount}x streams)`;
 
                     const queueDiskWrite = async (writePos, slice) => {
                         if (writeError) throw writeError;
@@ -542,7 +589,6 @@
                         }).finally(() => {
                             pendingWrites--;
                         });
-                        // Keep network readers flowing while bounding queued memory
                         if (pendingWrites >= 16) {
                             await writeChain;
                         }
@@ -594,16 +640,17 @@
                             const [segStart, segEnd] = segments[idx];
                             let cursor = segStart;
                             let attempts = 0;
+                            const segChunks = canParallelBlob ? [] : null;
 
                             while (cursor <= segEnd) {
                                 if (webAbortController.signal.aborted) return;
                                 try {
-                                    const segResp = await fetch(MOVIE_DOWNLOAD_URL, {
+                                    const segResp = await fetch(streamUrl, {
                                         method: "GET",
                                         headers: { Range: `bytes=${cursor}-${segEnd}` },
                                         signal: webAbortController.signal,
-                                        mode: "cors",
-                                        credentials: "omit"
+                                        mode: usingProxy ? "same-origin" : "cors",
+                                        credentials: usingProxy ? "same-origin" : "omit"
                                     });
                                     if (segResp.status !== 206) {
                                         throw new Error(`HTTP ${segResp.status}`);
@@ -622,7 +669,11 @@
                                         cursor += slice.byteLength;
                                         receivedBytes += slice.byteLength;
 
-                                        await queueDiskWrite(writePos, slice);
+                                        if (writable) {
+                                            await queueDiskWrite(writePos, slice);
+                                        } else if (segChunks) {
+                                            segChunks.push(slice);
+                                        }
                                         updateTelemetry(false);
                                         if (cursor > segEnd) break;
                                     }
@@ -633,17 +684,36 @@
                                     }
                                     attempts++;
                                     if (attempts >= 3) throw segErr;
-                                    await new Promise(r => setTimeout(r, 300 * attempts));
+                                    await new Promise(r => setTimeout(r, 350 * attempts));
                                 }
+                            }
+                            if (blobSegmentBuffers && segChunks) {
+                                blobSegmentBuffers[idx] = segChunks;
                             }
                         }
                     };
 
                     await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
-                    await writeChain;
-                    if (writeError) throw writeError;
-                    await writable.close();
-                    writable = null;
+                    if (writable) {
+                        await writeChain;
+                        if (writeError) throw writeError;
+                        await writable.close();
+                        writable = null;
+                    } else if (blobSegmentBuffers) {
+                        const flatChunks = [];
+                        for (const list of blobSegmentBuffers) {
+                            if (list) for (const part of list) flatChunks.push(part);
+                        }
+                        const blob = new Blob(flatChunks, { type: "video/mp4" });
+                        const blobUrl = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = blobUrl;
+                        a.download = suggestedName;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+                    }
 
                     const totalSec = Math.max((performance.now() - startedAt) / 1000, 0.001);
                     const avgSpeedMb = (receivedBytes / totalSec) / (1024 * 1024);
@@ -664,7 +734,11 @@
                     return;
                 }
 
-                // Single-stream fallback
+                // Single-stream fallback (only when not using chunked proxy)
+                if (usingProxy && !writable && totalBytes > MAX_BLOB_BYTES) {
+                    throw new TypeError("This file is too large for in-memory download without Save File Picker support.");
+                }
+
                 const response = await fetch(MOVIE_DOWNLOAD_URL, {
                     method: "GET",
                     signal: webAbortController.signal,
@@ -690,7 +764,6 @@
                     totalBytes = parseInt(clHeader.trim(), 10);
                 }
 
-                const MAX_BLOB_BYTES = 500 * 1024 * 1024; // 500 MB safety cap for in-memory Blob fallback
                 const chunks = [];
 
                 if (!writable && totalBytes > MAX_BLOB_BYTES) {
