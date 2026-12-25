@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#0d0d0d">
+    <meta name="theme-color" content="#08090d">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>INFOJOY — Infinity of Joy | Official Movie Platform</title>
@@ -81,11 +81,12 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900;1,62..125,100..900&family=IBM+Plex+Mono:wght@400;500&family=Source+Sans+3:ital,wght@0,300..700;1,300..700&display=swap" rel="stylesheet">
 
     <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=62">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=62">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=63">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=63">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=63">
 </head>
 
 <body>
@@ -99,16 +100,21 @@
     <main>
         <!-- HERO SECTION -->
         <section class="hero">
-            <div class="hero-backdrop" aria-hidden="true"></div>
+            <div class="hero-backdrops" aria-hidden="true">
+                <img src="{{ url_for('static', filename='images/backdrops/dune.jpg') }}" alt="" class="active" data-hero-title="Dune: Part Two">
+                <img src="{{ url_for('static', filename='images/backdrops/oppenheimer.jpg') }}" alt="" data-hero-title="Oppenheimer" loading="lazy">
+                <img src="{{ url_for('static', filename='images/backdrops/interstellar.jpg') }}" alt="" data-hero-title="Interstellar" loading="lazy">
+            </div>
             <div class="hero-overlay" aria-hidden="true"></div>
+            <div class="hero-grain" aria-hidden="true"></div>
 
             <div class="hero-content">
                 <div class="hero-badge">
                     <span class="live-dot" aria-hidden="true"></span>
-                    ADAPTIVE MULTI-STREAM ENGINE
+                    Adaptive multi-stream engine
                 </div>
 
-                <span class="hero-subtitle">DISCOVER SOMETHING EXTRAORDINARY</span>
+                <span class="hero-subtitle">Discover something extraordinary</span>
 
                 <h1>
                     Your Next
@@ -118,7 +124,7 @@
 
                 <p class="hero-description">
                     Search any movie, explore rich TMDB artwork and specs, select your preferred resolution,
-                    and download with isolated, real-time progress tracking.
+                    and download with progress tracked inside INFOJOY — speed, ETA, pause and resume, not just your browser’s download bar.
                 </p>
 
                 <!-- SEARCH FORM -->
@@ -182,6 +188,11 @@
                 </div>
             </div>
 
+            <div class="hero-now">
+                <span>Now showing</span>
+                <span class="now-title" id="heroNowTitle">Dune: Part Two</span>
+                <span class="hero-dots" id="heroDots" role="group" aria-label="Hero backdrop"></span>
+            </div>
             <div class="hero-bottom" aria-hidden="true">
                 <span class="mono-tag">TURBO ENGINE</span>
                 <div class="hero-progress">
@@ -195,7 +206,7 @@
         <section class="movie-section" id="trending">
             <div class="section-header">
                 <div>
-                    <span class="section-label">CURATED SPOTLIGHT</span>
+                    <span class="section-label">Curated spotlight</span>
                     <h2>Trending <span class="gradient-text">Movies</span></h2>
                     <p>Click any title to load it straight into the search bar.</p>
                 </div>
@@ -330,7 +341,7 @@
         <section class="features-section">
             <div class="section-header">
                 <div>
-                    <span class="section-label">BUILT FOR SPEED</span>
+                    <span class="section-label">Built for speed</span>
                     <h2>More Than Just <span class="gradient-text">Movies.</span></h2>
                     <p>Engineered from search to download for effortless performance.</p>
                 </div>
@@ -381,7 +392,7 @@
         <!-- ABOUT -->
         <section class="about-section" id="about">
             <div class="about-content">
-                <span class="section-label">ABOUT INFOJOY</span>
+                <span class="section-label">About INFOJOY</span>
                 <h2>Infinity of <span class="gradient-text">Joy.</span></h2>
                 <p>
                     INFOJOY brings intelligent movie discovery, high-resolution metadata, and multi-stream
@@ -422,7 +433,9 @@
     <!-- TOAST -->
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=62" defer></script>
+    {% include "_download_dock.html" %}
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=63" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=63" defer></script>
     <script>
         (function () {
             const movieForm = document.getElementById("movieForm");

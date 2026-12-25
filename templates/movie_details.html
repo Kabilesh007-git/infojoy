@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#0d0d0d">
+    <meta name="theme-color" content="#08090d">
     <title>INFOJOY | {{ movie }}</title>
     <meta name="description" content="Explore details and download options for {{ movie }} on INFOJOY — Infinity of Joy.">
     <meta name="robots" content="noindex, nofollow">
@@ -12,11 +12,12 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900;1,62..125,100..900&family=IBM+Plex+Mono:wght@400;500&family=Source+Sans+3:ital,wght@0,300..700;1,300..700&display=swap" rel="stylesheet">
 
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=62">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style3.css') }}?v=62">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=63">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style3.css') }}?v=63">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=63">
 </head>
 
 <body>
@@ -75,7 +76,7 @@
 
                 <div class="title-section">
                     <div class="badge-row">
-                        <span class="movie-label">FEATURED RELEASE</span>
+                        <span class="movie-label">Featured release</span>
                         {% if quality %}
                         <span class="quality-pill">{{ quality }}</span>
                         {% endif %}
@@ -171,10 +172,10 @@
                         <div class="download-status-left">
                             <div class="status-pill" id="statusPill">
                                 <span class="status-dot" id="statusDot"></span>
-                                <span id="statusBadgeText">READY</span>
+                                <span id="statusBadgeText">Ready</span>
                             </div>
                             <h2 id="downloadTitle">{% if is_vercel %}Ready for Web Download{% else %}Ready for Turbo Download{% endif %}</h2>
-                            <span class="mode-text" id="downloadMode">{% if is_vercel %}In-page streaming download directly to your device{% else %}Adaptive multi-stream downloader with resume{% endif %}</span>
+                            <span class="mode-text" id="downloadMode">{% if is_vercel %}Progress is tracked in the downloads panel, inside INFOJOY{% else %}Adaptive multi-stream downloader with resume{% endif %}</span>
                         </div>
 
                         <div class="percentage-box">
@@ -216,7 +217,7 @@
                     <!-- BUTTONS -->
                     <div class="download-buttons">
                         {% if not is_vercel or link %}
-                        <button type="button" id="downloadBtn" class="download-btn" onclick="startDownload()">
+                        <button type="button" id="downloadBtn" class="download-btn">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 {% if is_vercel %}
                                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -226,10 +227,14 @@
                                 <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
                                 {% endif %}
                             </svg>
-                            <span>{% if is_vercel %}Start Web Download{% else %}Start Turbo Download{% endif %}</span>
+                            <span>{% if is_vercel %}Download in INFOJOY{% else %}Start Turbo Download{% endif %}</span>
                         </button>
 
-                        <button type="button" id="cancelBtn" class="cancel-btn" onclick="cancelDownload()" style="display:none;">
+                        <button type="button" id="pauseBtn" class="utility-btn" style="display:none;">
+                            <span>Pause</span>
+                        </button>
+
+                        <button type="button" id="cancelBtn" class="cancel-btn" style="display:none;">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <circle cx="12" cy="12" r="10"></circle>
                                 <line x1="15" y1="9" x2="9" y2="15"></line>
@@ -255,7 +260,7 @@
                                 <polyline points="15 3 21 3 21 9"></polyline>
                                 <line x1="10" y1="14" x2="21" y2="3"></line>
                             </svg>
-                            <span>Direct Link</span>
+                            <span>Direct link (browser)</span>
                         </a>
 
                         <button type="button" class="utility-btn" id="copyLinkBtn" data-link="{{ link }}">
@@ -287,19 +292,20 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=62" defer></script>
+    {% include "_download_dock.html" %}
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=63" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=63" defer></script>
     <script>
         const IS_VERCEL = {{ 'true' if is_vercel else 'false' }};
         const MOVIE_DOWNLOAD_URL = {{ (link or '') | tojson }};
         const RAW_MOVIE_NAME = {{ (movie or 'movie') | tojson }};
         const RAW_QUALITY = {{ (quality or '') | tojson }};
+        const MOVIE_POSTER = {{ (poster or '') | tojson }};
         const DETAILS_TOKEN = {{ (details_token or '') | tojson }};
+        const INITIAL_STATUS = {{ download_status | tojson }};
 
         function showToast(text) {
-            if (window.InfojoyUI) {
-                window.InfojoyUI.showToast(text);
-                return;
-            }
+            if (window.InfojoyUI) { window.InfojoyUI.showToast(text); return; }
             const toastEl = document.getElementById("toast");
             if (!toastEl) return;
             toastEl.textContent = text;
@@ -309,964 +315,157 @@
 
         const copyLinkBtn = document.getElementById("copyLinkBtn");
         if (copyLinkBtn) {
-            copyLinkBtn.addEventListener("click", async function() {
+            copyLinkBtn.addEventListener("click", async function () {
                 const url = this.dataset.link;
                 if (!url) return;
-                try {
-                    await navigator.clipboard.writeText(url);
-                    showToast("Download link copied!");
-                } catch (e) {
+                try { await navigator.clipboard.writeText(url); }
+                catch (e) {
                     const ta = document.createElement("textarea");
-                    ta.value = url;
-                    document.body.appendChild(ta);
-                    ta.select();
-                    document.execCommand("copy");
-                    ta.remove();
-                    showToast("Download link copied!");
+                    ta.value = url; document.body.appendChild(ta);
+                    ta.select(); document.execCommand("copy"); ta.remove();
                 }
+                showToast("Download link copied!");
             });
         }
-
         const shareMovieBtn = document.getElementById("shareMovieBtn");
         if (shareMovieBtn) {
-            shareMovieBtn.addEventListener("click", async function() {
+            shareMovieBtn.addEventListener("click", async function () {
                 const title = this.dataset.title || "INFOJOY Movie";
                 const link = this.dataset.link || window.location.href;
                 if (navigator.share) {
                     try {
-                        await navigator.share({
-                            title: `INFOJOY — ${title}`,
-                            text: `Download ${title} on INFOJOY`,
-                            url: link
-                        });
+                        await navigator.share({ title: `INFOJOY — ${title}`,
+                            text: `Download ${title} on INFOJOY`, url: link });
                         return;
-                    } catch (err) {
-                        if (err && err.name === "AbortError") return;
-                    }
+                    } catch (err) { if (err && err.name === "AbortError") return; }
                 }
                 if (copyLinkBtn) copyLinkBtn.click();
             });
         }
 
-        let currentJobId = "";
-        let polling = false;
-        let cancelling = false;
-        let timer = null;
-        let webAbortController = null;
-        let webDownloading = false;
-        const _lastDom = {};
-
-        function setTextIfChanged(el, key, value) {
-            if (_lastDom[key] !== value) {
-                _lastDom[key] = value;
-                el.textContent = value;
-            }
-        }
-
-        function getSuggestedFilename() {
+        function suggestedFilename() {
             let name = String(RAW_MOVIE_NAME || "movie").trim();
             const q = String(RAW_QUALITY || "").trim();
-            if (q && !name.toLowerCase().includes(q.toLowerCase())) {
-                name = `${name} (${q})`;
-            }
+            if (q && !name.toLowerCase().includes(q.toLowerCase())) name = `${name} (${q})`;
             name = name.replace(/[<>:"/\\|?*]+/g, "_").replace(/\s+/g, " ").replace(/^[. ]+|[. ]+$/g, "");
             if (!name) name = "movie";
             if (!name.toLowerCase().endsWith(".mp4")) name += ".mp4";
             return name;
         }
 
-        function triggerBrowserDirectDownload(url, filename) {
-            if (!url) return false;
-            const a = document.createElement("a");
-            a.href = url;
-            a.target = "_blank";
-            a.rel = "noopener noreferrer";
-            a.referrerPolicy = "no-referrer";
-            if (filename) a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            return true;
-        }
-
-        function formatDuration(seconds) {
-            seconds = Math.max(0, Math.floor(Number(seconds) || 0));
-            const h = Math.floor(seconds / 3600);
-            const m = Math.floor((seconds % 3600) / 60);
-            const s = seconds % 60;
-            const pad = (n) => String(n).padStart(2, "0");
-            return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
-        }
-
-        async function startWebDownload() {
-            if (webDownloading) return;
-            if (!MOVIE_DOWNLOAD_URL) {
-                setFeedback("Download link is missing.", "error");
-                return;
-            }
-
-            webDownloading = true;
-            cancelling = false;
-            webAbortController = new AbortController();
-
-            const suggestedName = getSuggestedFilename();
-            const supportsSavePicker = typeof window.showSaveFilePicker === "function";
-
-            setFeedback("", "");
-            if (elements.saveFileBtn) elements.saveFileBtn.style.display = "none";
-            elements.downloadBtn.disabled = true;
-            elements.downloadBtn.innerHTML = `<span class="loading-spinner"></span><span>Connecting...</span>`;
-            elements.cancelBtn.style.display = "inline-flex";
-            elements.cancelBtn.disabled = false;
-            elements.cancelBtn.querySelector("span").textContent = "Cancel";
-
-            let writable = null;
-            let reader = null;
-            let fileHandle = null;
-
-            if (supportsSavePicker) {
-                try {
-                    fileHandle = await window.showSaveFilePicker({
-                        suggestedName,
-                        types: [{
-                            description: "MP4 Video",
-                            accept: { "video/mp4": [".mp4"] }
-                        }]
-                    });
-                    writable = await fileHandle.createWritable();
-                } catch (pickerErr) {
-                    if (pickerErr && pickerErr.name === "AbortError") {
-                        webDownloading = false;
-                        webAbortController = null;
-                        applyStatusUI({
-                            status: "cancelled",
-                            running: false,
-                            mode: "In-page streaming download directly to your device",
-                            percentage: 0,
-                            downloaded: 0,
-                            total: 0,
-                            speed: 0,
-                            elapsed: "00:00",
-                            eta: "00:00"
-                        });
-                        return;
-                    }
-                    fileHandle = null;
-                    writable = null;
-                }
-            }
-
-            applyStatusUI({
-                status: "connecting",
-                running: true,
-                mode: "Probing media server for multi-stream turbo...",
-                percentage: 0,
-                downloaded: 0,
-                total: 0,
-                speed: 0,
-                elapsed: "00:00",
-                eta: "00:00"
-            });
-
-            const startedAt = performance.now();
-            const samples = [];
-            let receivedBytes = 0;
-            let totalBytes = 0;
-            let streamUrl = MOVIE_DOWNLOAD_URL;
-            let usingProxy = false;
-            const proxyBaseUrl = DETAILS_TOKEN
-                ? `/web_stream_chunk?t=${encodeURIComponent(DETAILS_TOKEN)}`
-                : "";
-
-            try {
-                let supportsRanges = false;
-                let directCorsFailed = false;
-                try {
-                    const probeResp = await fetch(MOVIE_DOWNLOAD_URL, {
-                        method: "GET",
-                        headers: { Range: "bytes=0-0" },
-                        signal: webAbortController.signal,
-                        mode: "cors",
-                        credentials: "omit"
-                    });
-                    const probeType = (probeResp.headers.get("Content-Type") || "").toLowerCase();
-                    if (probeType.includes("text/html")) {
-                        throw new Error("The server returned a web page instead of a video file.");
-                    }
-                    if (probeResp.status === 206) {
-                        supportsRanges = true;
-                        const cr = probeResp.headers.get("Content-Range") || "";
-                        const slashIdx = cr.lastIndexOf("/");
-                        if (slashIdx !== -1) {
-                            const totalPart = cr.slice(slashIdx + 1).trim();
-                            if (/^\d+$/.test(totalPart)) totalBytes = parseInt(totalPart, 10);
-                        }
-                    } else if (probeResp.ok) {
-                        const cl = probeResp.headers.get("Content-Length");
-                        if (cl && /^\d+$/.test(cl.trim())) totalBytes = parseInt(cl.trim(), 10);
-                    }
-                    if (probeResp.body && typeof probeResp.body.cancel === "function") {
-                        probeResp.body.cancel().catch(() => {});
-                    }
-                } catch (probeErr) {
-                    if (probeErr && probeErr.name === "AbortError") throw probeErr;
-                    if (probeErr && probeErr.message && probeErr.message.includes("web page")) throw probeErr;
-                    directCorsFailed = true;
-                }
-
-                if (directCorsFailed && proxyBaseUrl) {
-                    applyStatusUI({
-                        status: "connecting",
-                        running: true,
-                        mode: "CORS blocked — connecting via INFOJOY web stream relay...",
-                        percentage: 0,
-                        downloaded: 0,
-                        total: 0,
-                        speed: 0,
-                        elapsed: formatDuration((performance.now() - startedAt) / 1000),
-                        eta: "00:00"
-                    });
-
-                    const proxyProbeResp = await fetch(`${proxyBaseUrl}&probe=1`, {
-                        method: "GET",
-                        signal: webAbortController.signal,
-                        cache: "no-store"
-                    });
-                    const proxyProbe = await proxyProbeResp.json().catch(() => ({}));
-                    if (proxyProbeResp.ok && proxyProbe && proxyProbe.ok && proxyProbe.supports_ranges && Number(proxyProbe.total) > 0) {
-                        usingProxy = true;
-                        streamUrl = proxyBaseUrl;
-                        supportsRanges = true;
-                        totalBytes = Number(proxyProbe.total);
-                    } else {
-                        throw new TypeError(proxyProbe && proxyProbe.error ? proxyProbe.error : "Relay unavailable");
-                    }
-                } else if (directCorsFailed && !proxyBaseUrl) {
-                    throw new TypeError("CORS blocked and no relay token available");
-                }
-
-                const WEB_MULTIPART_MIN = 2 * 1024 * 1024;
-                const MAX_BLOB_BYTES = 450 * 1024 * 1024;
-                const canParallelWrite = Boolean(writable) && supportsRanges && totalBytes >= WEB_MULTIPART_MIN;
-                const canParallelBlob = !writable && usingProxy && supportsRanges && totalBytes > 0 && totalBytes <= MAX_BLOB_BYTES;
-
-                if (canParallelWrite || canParallelBlob) {
-                    const segmentSize = usingProxy ? (2 * 1024 * 1024) : (4 * 1024 * 1024);
-                    const maxWorkers = usingProxy ? 4 : 6;
-                    const workerCount = Math.min(maxWorkers, Math.max(1, Math.ceil(totalBytes / segmentSize)));
-                    const segments = [];
-                    for (let off = 0; off < totalBytes; off += segmentSize) {
-                        segments.push([off, Math.min(totalBytes - 1, off + segmentSize - 1)]);
-                    }
-
-                    const blobSegmentBuffers = canParallelBlob ? new Array(segments.length) : null;
-                    let segIdx = 0;
-                    let writeChain = Promise.resolve();
-                    let writeError = null;
-                    let pendingWrites = 0;
-                    let lastUiUpdate = 0;
-                    const streamStart = performance.now();
-                    const modeLabel = usingProxy
-                        ? `Web Relay Turbo (${workerCount}x streams)`
-                        : `Web Turbo (${workerCount}x streams)`;
-
-                    const queueDiskWrite = async (writePos, slice) => {
-                        if (writeError) throw writeError;
-                        pendingWrites++;
-                        writeChain = writeChain.then(
-                            () => writable.write({ type: "write", position: writePos, data: slice })
-                        ).catch((wErr) => {
-                            if (!writeError) writeError = wErr;
-                            throw wErr;
-                        }).finally(() => {
-                            pendingWrites--;
-                        });
-                        if (pendingWrites >= 16) {
-                            await writeChain;
-                        }
-                    };
-
-                    applyStatusUI({
-                        status: "downloading",
-                        running: true,
-                        mode: modeLabel,
-                        percentage: 0,
-                        downloaded: 0,
-                        total: totalBytes / (1024 * 1024),
-                        speed: 0,
-                        elapsed: "00:00",
-                        eta: "00:00"
-                    });
-
-                    const updateTelemetry = (force) => {
-                        const now = performance.now();
-                        samples.push([now, receivedBytes]);
-                        while (samples.length > 2 && now - samples[0][0] > 1800) samples.shift();
-                        if (!force && now - lastUiUpdate < 200) return;
-                        const elapsedSec = Math.max((now - streamStart) / 1000, 0.001);
-                        let speedBps = receivedBytes / elapsedSec;
-                        if (samples.length >= 2 && now - samples[0][0] >= 150) {
-                            speedBps = Math.max(0, (receivedBytes - samples[0][1]) / ((now - samples[0][0]) / 1000));
-                        }
-                        const pct = Math.min((receivedBytes / totalBytes) * 100, 100);
-                        const etaSec = speedBps > 0 ? Math.max(0, totalBytes - receivedBytes) / speedBps : 0;
-                        applyStatusUI({
-                            status: "downloading",
-                            running: true,
-                            mode: modeLabel,
-                            percentage: pct,
-                            downloaded: receivedBytes / (1024 * 1024),
-                            total: totalBytes / (1024 * 1024),
-                            speed: speedBps / (1024 * 1024),
-                            elapsed: formatDuration((now - startedAt) / 1000),
-                            eta: formatDuration(etaSec)
-                        });
-                        lastUiUpdate = now;
-                    };
-
-                    const runWorker = async () => {
-                        while (true) {
-                            if (webAbortController.signal.aborted) return;
-                            const idx = segIdx++;
-                            if (idx >= segments.length) return;
-                            const [segStart, segEnd] = segments[idx];
-                            let cursor = segStart;
-                            let attempts = 0;
-                            const segChunks = canParallelBlob ? [] : null;
-
-                            while (cursor <= segEnd) {
-                                if (webAbortController.signal.aborted) return;
-                                try {
-                                    const segResp = await fetch(streamUrl, {
-                                        method: "GET",
-                                        headers: { Range: `bytes=${cursor}-${segEnd}` },
-                                        signal: webAbortController.signal,
-                                        mode: usingProxy ? "same-origin" : "cors",
-                                        credentials: usingProxy ? "same-origin" : "omit"
-                                    });
-                                    if (segResp.status !== 206) {
-                                        throw new Error(`HTTP ${segResp.status}`);
-                                    }
-                                    if (!segResp.body || typeof segResp.body.getReader !== "function") {
-                                        throw new Error("Streaming response body is unavailable.");
-                                    }
-                                    const segReader = segResp.body.getReader();
-                                    while (true) {
-                                        const { done, value } = await segReader.read();
-                                        if (done) break;
-                                        if (!value || value.byteLength === 0) continue;
-                                        const remaining = (segEnd - cursor) + 1;
-                                        const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
-                                        const writePos = cursor;
-                                        cursor += slice.byteLength;
-                                        receivedBytes += slice.byteLength;
-
-                                        if (writable) {
-                                            await queueDiskWrite(writePos, slice);
-                                        } else if (segChunks) {
-                                            segChunks.push(slice);
-                                        }
-                                        updateTelemetry(false);
-                                        if (cursor > segEnd) break;
-                                    }
-                                    if (cursor <= segEnd) throw new Error("Incomplete segment");
-                                } catch (segErr) {
-                                    if (webAbortController.signal.aborted || (segErr && segErr.name === "AbortError")) {
-                                        throw segErr;
-                                    }
-                                    attempts++;
-                                    if (attempts >= 3) throw segErr;
-                                    await new Promise(r => setTimeout(r, 350 * attempts));
-                                }
-                            }
-                            if (blobSegmentBuffers && segChunks) {
-                                blobSegmentBuffers[idx] = segChunks;
-                            }
-                        }
-                    };
-
-                    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
-                    if (writable) {
-                        await writeChain;
-                        if (writeError) throw writeError;
-                        await writable.close();
-                        writable = null;
-                    } else if (blobSegmentBuffers) {
-                        const flatChunks = [];
-                        for (const list of blobSegmentBuffers) {
-                            if (list) for (const part of list) flatChunks.push(part);
-                        }
-                        const blob = new Blob(flatChunks, { type: "video/mp4" });
-                        const blobUrl = URL.createObjectURL(blob);
-                        const a = document.createElement("a");
-                        a.href = blobUrl;
-                        a.download = suggestedName;
-                        document.body.appendChild(a);
-                        a.click();
-                        a.remove();
-                        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-                    }
-
-                    const totalSec = Math.max((performance.now() - startedAt) / 1000, 0.001);
-                    const avgSpeedMb = (receivedBytes / totalSec) / (1024 * 1024);
-                    webDownloading = false;
-                    webAbortController = null;
-                    applyStatusUI({
-                        status: "completed",
-                        running: false,
-                        mode: modeLabel,
-                        percentage: 100,
-                        downloaded: receivedBytes / (1024 * 1024),
-                        total: totalBytes / (1024 * 1024),
-                        speed: avgSpeedMb,
-                        elapsed: formatDuration(totalSec),
-                        eta: "00:00",
-                        filename: suggestedName
-                    });
-                    return;
-                }
-
-                if (usingProxy && !writable && totalBytes > MAX_BLOB_BYTES) {
-                    throw new TypeError("This file is too large for in-memory download without Save File Picker support.");
-                }
-
-                const response = await fetch(MOVIE_DOWNLOAD_URL, {
-                    method: "GET",
-                    signal: webAbortController.signal,
-                    mode: "cors",
-                    credentials: "omit"
-                });
-
-                if (!response.ok) {
-                    throw new Error(`Server returned HTTP ${response.status}`);
-                }
-
-                const contentType = (response.headers.get("Content-Type") || "").toLowerCase();
-                if (contentType.includes("text/html")) {
-                    throw new Error("The server returned a web page instead of a video file.");
-                }
-
-                if (!response.body || typeof response.body.getReader !== "function") {
-                    throw new Error("Your browser does not support streaming downloads.");
-                }
-
-                const clHeader = response.headers.get("Content-Length");
-                if (clHeader && /^\d+$/.test(clHeader.trim())) {
-                    totalBytes = parseInt(clHeader.trim(), 10);
-                }
-
-                const chunks = [];
-                if (!writable && totalBytes > MAX_BLOB_BYTES) {
-                    webAbortController.abort();
-                    webDownloading = false;
-                    applyStatusUI({
-                        status: "error",
-                        running: false,
-                        mode: "Direct browser stream unavailable for huge files",
-                        percentage: 0,
-                        downloaded: 0,
-                        total: totalBytes / (1024 * 1024),
-                        speed: 0,
-                        elapsed: "00:00",
-                        eta: "00:00",
-                        error: "This file is too large to buffer in browser memory without file picker access. Use the Direct Link button to save it straight to your device."
-                    });
-                    return;
-                }
-
-                reader = response.body.getReader();
-                const streamStart = performance.now();
-                let lastUiUpdate = 0;
-
-                applyStatusUI({
-                    status: "downloading",
-                    running: true,
-                    mode: writable ? "Web Stream (direct to disk)" : "Web Stream (browser buffer)",
-                    percentage: 0,
-                    downloaded: 0,
-                    total: totalBytes / (1024 * 1024),
-                    speed: 0,
-                    elapsed: "00:00",
-                    eta: "00:00"
-                });
-
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
-                    if (!value || value.byteLength === 0) continue;
-
-                    if (writable) {
-                        await writable.write(value);
-                    } else {
-                        chunks.push(value);
-                    }
-
-                    receivedBytes += value.byteLength;
-                    const now = performance.now();
-                    samples.push([now, receivedBytes]);
-                    while (samples.length > 2 && now - samples[0][0] > 1500) {
-                        samples.shift();
-                    }
-
-                    if (now - lastUiUpdate >= 200) {
-                        const elapsedSec = Math.max((now - streamStart) / 1000, 0.001);
-                        let speedBps = receivedBytes / elapsedSec;
-                        if (samples.length >= 2 && now - samples[0][0] >= 150) {
-                            speedBps = Math.max(0, (receivedBytes - samples[0][1]) / ((now - samples[0][0]) / 1000));
-                        }
-                        const pct = totalBytes > 0 ? Math.min((receivedBytes / totalBytes) * 100, 100) : 0;
-                        const etaSec = totalBytes > 0 && speedBps > 0 ? (totalBytes - receivedBytes) / speedBps : 0;
-
-                        applyStatusUI({
-                            status: "downloading",
-                            running: true,
-                            mode: writable ? "Web Stream (direct to disk)" : "Web Stream (browser buffer)",
-                            percentage: pct,
-                            downloaded: receivedBytes / (1024 * 1024),
-                            total: totalBytes / (1024 * 1024),
-                            speed: speedBps / (1024 * 1024),
-                            elapsed: formatDuration((now - startedAt) / 1000),
-                            eta: formatDuration(etaSec)
-                        });
-                        lastUiUpdate = now;
-                    }
-                }
-
-                const totalSec = Math.max((performance.now() - startedAt) / 1000, 0.001);
-                const avgSpeedMb = (receivedBytes / totalSec) / (1024 * 1024);
-                const usedDirectDisk = Boolean(writable);
-
-                if (writable) {
-                    await writable.close();
-                    writable = null;
-                } else {
-                    const blob = new Blob(chunks, { type: "video/mp4" });
-                    const blobUrl = URL.createObjectURL(blob);
-                    const a = document.createElement("a");
-                    a.href = blobUrl;
-                    a.download = suggestedName;
-                    document.body.appendChild(a);
-                    a.click();
-                    a.remove();
-                    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-                }
-
-                webDownloading = false;
-                webAbortController = null;
-                applyStatusUI({
-                    status: "completed",
-                    running: false,
-                    mode: usedDirectDisk ? "Web Stream (direct to disk)" : "Web Stream complete",
-                    percentage: 100,
-                    downloaded: receivedBytes / (1024 * 1024),
-                    total: (totalBytes || receivedBytes) / (1024 * 1024),
-                    speed: avgSpeedMb,
-                    elapsed: formatDuration(totalSec),
-                    eta: "00:00",
-                    filename: suggestedName
-                });
-            } catch (err) {
-                if (writable) {
-                    try { await writable.abort(); } catch (_) {}
-                    writable = null;
-                }
-                if (reader) {
-                    try { await reader.cancel(); } catch (_) {}
-                    reader = null;
-                }
-
-                webDownloading = false;
-                webAbortController = null;
-
-                if (cancelling || (err && err.name === "AbortError")) {
-                    cancelling = false;
-                    applyStatusUI({
-                        status: "cancelled",
-                        running: false,
-                        mode: "In-page streaming download directly to your device",
-                        percentage: 0,
-                        downloaded: 0,
-                        total: 0,
-                        speed: 0,
-                        elapsed: "00:00",
-                        eta: "00:00"
-                    });
-                    return;
-                }
-
-                const isCorsOrNetwork = err instanceof TypeError;
-                if (isCorsOrNetwork && receivedBytes === 0 && MOVIE_DOWNLOAD_URL) {
-                    triggerBrowserDirectDownload(MOVIE_DOWNLOAD_URL, suggestedName);
-                    applyStatusUI({
-                        status: "redirected",
-                        running: false,
-                        mode: "Handed off to your browser download manager",
-                        percentage: 0,
-                        downloaded: 0,
-                        total: totalBytes / (1024 * 1024),
-                        speed: 0,
-                        elapsed: formatDuration((performance.now() - startedAt) / 1000),
-                        eta: "00:00",
-                        message: "This media server blocks in-page progress tracking (CORS), so the download was opened directly in your browser. If it did not start automatically, click 'Direct Link'."
-                    });
-                    return;
-                }
-
-                const message = isCorsOrNetwork
-                    ? "This media server blocks in-page web downloads (CORS). Click 'Direct Link' to download through your browser."
-                    : (err && err.message ? err.message : "Web download failed.");
-
-                applyStatusUI({
-                    status: "error",
-                    running: false,
-                    mode: "Web stream blocked or failed",
-                    percentage: 0,
-                    downloaded: receivedBytes / (1024 * 1024),
-                    total: totalBytes / (1024 * 1024),
-                    speed: 0,
-                    elapsed: formatDuration((performance.now() - startedAt) / 1000),
-                    eta: "00:00",
-                    error: message
-                });
-            }
-        }
-
-        function cancelWebDownload() {
-            if (!webDownloading || !webAbortController) return;
-            cancelling = true;
-            elements.cancelBtn.disabled = true;
-            elements.cancelBtn.querySelector("span").textContent = "Cancelling...";
-            webAbortController.abort();
-        }
-
-        const elements = {
-            card: document.getElementById("downloadCard"),
-            statusPill: document.getElementById("statusPill"),
-            statusBadgeText: document.getElementById("statusBadgeText"),
-            title: document.getElementById("downloadTitle"),
-            mode: document.getElementById("downloadMode"),
-            percentage: document.getElementById("downloadPercentage"),
-            progressTrack: document.getElementById("progressTrack"),
-            progress: document.getElementById("progressBar"),
-            speed: document.getElementById("speed"),
-            downloaded: document.getElementById("downloaded"),
-            elapsed: document.getElementById("elapsed"),
-            eta: document.getElementById("eta"),
-            feedback: document.getElementById("downloadFeedback"),
-            downloadBtn: document.getElementById("downloadBtn"),
-            cancelBtn: document.getElementById("cancelBtn"),
-            saveFileBtn: document.getElementById("saveFileBtn")
-        };
-
-        const defaultBtnHTML = elements.downloadBtn ? elements.downloadBtn.innerHTML : "";
-
-        function formatSize(value) {
-            value = Number(value) || 0;
-            if (value >= 1024) {
-                return (value / 1024).toFixed(2) + " GB";
-            }
-            return value.toFixed(2) + " MB";
-        }
+        /* The download itself runs in the in-website download manager
+           (download-manager.js): progress, speed, ETA, pause/resume and
+           cancel live in the dock, not in the browser's download bar. */
+        const downloadBtn = document.getElementById("downloadBtn");
+        const pauseBtn = document.getElementById("pauseBtn");
+        const cancelBtn = document.getElementById("cancelBtn");
+        const saveFileBtn = document.getElementById("saveFileBtn");
+        const feedback = document.getElementById("downloadFeedback");
+        let currentJob = null;
 
         function setFeedback(text, type) {
-            if (!text) {
-                elements.feedback.style.display = "none";
-                elements.feedback.textContent = "";
-                elements.feedback.className = "download-feedback";
-                return;
+            if (!feedback) return;
+            feedback.style.display = text ? "block" : "none";
+            feedback.textContent = text || "";
+            feedback.className = "download-feedback " + (type || "info");
+        }
+        function fmtBytes(bytes) {
+            bytes = Number(bytes) || 0;
+            if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(2) + " GB";
+            return (bytes / 1048576).toFixed(2) + " MB";
+        }
+        function fmtDuration(sec) {
+            sec = Math.max(0, Math.floor(Number(sec) || 0));
+            const pad = (n) => String(n).padStart(2, "0");
+            const h = Math.floor(sec / 3600);
+            return (h ? pad(h) + ":" : "") + pad(Math.floor((sec % 3600) / 60)) + ":" + pad(sec % 60);
+        }
+        function syncCard(job) {
+            if (!job || job !== currentJob) return;
+            const pct = job.total > 0 ? Math.min(100, (job.downloaded / job.total) * 100) : 0;
+            const labels = { queued: "Queued", connecting: "Connecting", downloading: "Downloading",
+                paused: "Paused", completed: "Completed", failed: "Failed", cancelled: "Cancelled" };
+            const titles = { queued: "Queued in downloads panel", connecting: "Connecting to media server…",
+                downloading: "Downloading inside INFOJOY…", paused: "Download paused",
+                completed: "Download completed!", failed: "Download failed", cancelled: "Download cancelled" };
+            document.getElementById("statusBadgeText").textContent = labels[job.status] || job.status;
+            document.getElementById("downloadTitle").textContent = titles[job.status] || "Processing";
+            document.getElementById("downloadMode").textContent = job.modeLabel || "";
+            document.getElementById("downloadPercentage").textContent = pct.toFixed(2) + "%";
+            const bar = document.getElementById("progressBar");
+            bar.style.width = pct + "%";
+            bar.classList.toggle("is-active", job.status === "downloading");
+            document.getElementById("progressTrack").setAttribute("aria-valuenow", String(Math.round(pct)));
+            document.getElementById("speed").textContent =
+                (job.speed > 0 ? (job.speed / 1048576).toFixed(2) : "0.00") + " MB/s";
+            document.getElementById("downloaded").textContent =
+                fmtBytes(job.downloaded) + (job.total ? " / " + fmtBytes(job.total) : "");
+            document.getElementById("elapsed").textContent = fmtDuration(job.elapsed);
+            document.getElementById("eta").textContent = job.eta != null ? fmtDuration(job.eta) : "00:00";
+            const active = ["queued", "connecting", "downloading", "paused"].includes(job.status);
+            if (downloadBtn) {
+                downloadBtn.disabled = active;
+                downloadBtn.querySelector("span").textContent = active ? "Downloading…"
+                    : job.status === "completed" ? "Download again"
+                    : job.status === "failed" || job.status === "cancelled" ? "Retry download"
+                    : (IS_VERCEL ? "Download in INFOJOY" : "Start Turbo Download");
             }
-            elements.feedback.style.display = "block";
-            elements.feedback.textContent = text;
-            elements.feedback.className = "download-feedback " + (type || "info");
+            if (pauseBtn) {
+                pauseBtn.style.display = ["downloading", "connecting", "paused"].includes(job.status)
+                    ? "inline-flex" : "none";
+                pauseBtn.querySelector("span").textContent = job.status === "paused" ? "Resume" : "Pause";
+            }
+            if (cancelBtn) cancelBtn.style.display = active ? "inline-flex" : "none";
+            if (saveFileBtn) {
+                if (job.status === "completed" && job.saveUrl) {
+                    saveFileBtn.href = job.saveUrl;
+                    saveFileBtn.setAttribute("download", job.filename);
+                    saveFileBtn.style.display = "inline-flex";
+                } else saveFileBtn.style.display = "none";
+            }
+            if (job.status === "failed") setFeedback(job.error || "Download failed.", "error");
+            else if (job.status === "completed") setFeedback(
+                job.saveUrl ? "Finished — use Save file to store it on your device."
+                            : "Saved to your device.", "success");
+            else if (job.status === "cancelled") setFeedback("Download was cancelled.", "info");
+            else setFeedback("", "");
         }
 
-        function applyStatusUI(data) {
-            if (data.job_id) currentJobId = data.job_id;
-            const status = data.status || "idle";
-
-            elements.statusPill.className = "status-pill status-" + status;
-
-            const badgeLabels = {
-                idle: "READY",
-                connecting: "CONNECTING",
-                starting: "INITIALIZING",
-                downloading: "ACTIVE",
-                cancelling: "CANCELLING",
-                cancelled: "CANCELLED",
-                redirected: "STARTED",
-                completed: "COMPLETED",
-                error: "FAILED"
-            };
-            setTextIfChanged(elements.statusBadgeText, "badge", badgeLabels[status] || status.toUpperCase());
-
-            const titles = {
-                idle: IS_VERCEL ? "Ready for Web Download" : "Ready for Turbo Download",
-                connecting: "Connecting to media server...",
-                starting: "Probing server & allocating streams...",
-                downloading: "Downloading movie...",
-                cancelling: "Stopping streams & cleaning up...",
-                cancelled: "Download cancelled",
-                redirected: "Opened in browser download",
-                completed: "Download completed!",
-                error: "Download failed"
-            };
-            setTextIfChanged(elements.title, "title", titles[status] || data.message || "Processing");
-
-            const modeText = (data.mode && data.mode !== "Ready")
-                ? data.mode
-                : (IS_VERCEL
-                    ? "In-page streaming download directly to your device"
-                    : "Adaptive multi-stream downloader with resume");
-            setTextIfChanged(elements.mode, "mode", modeText);
-
-            let percentage = Number(data.percentage) || 0;
-            percentage = Math.max(0, Math.min(100, percentage));
-            const pctStr = percentage.toFixed(2) + "%";
-            setTextIfChanged(elements.percentage, "pct", pctStr);
-            if (_lastDom.width !== pctStr) {
-                _lastDom.width = pctStr;
-                elements.progress.style.width = percentage + "%";
-                elements.progressTrack.setAttribute("aria-valuenow", String(Math.round(percentage)));
-            }
-            elements.progress.classList.toggle("is-active", Boolean(data.running));
-
-            setTextIfChanged(elements.speed, "speed", (Number(data.speed) || 0).toFixed(2) + " MB/s");
-
-            const dlText = formatSize(data.downloaded);
-            const totalVal = Number(data.total) || 0;
-            const dlDisplay = totalVal > 0 ? `${dlText} / ${formatSize(totalVal)}` : dlText;
-            setTextIfChanged(elements.downloaded, "dl", dlDisplay);
-
-            setTextIfChanged(elements.elapsed, "elapsed", data.elapsed || "00:00");
-            setTextIfChanged(elements.eta, "eta", data.eta || "00:00");
-
-            if (status === "completed") {
-                polling = false;
-                cancelling = false;
-                elements.downloadBtn.disabled = false;
-                elements.downloadBtn.innerHTML = `<span>Download Again</span>`;
-                elements.cancelBtn.style.display = "none";
-
-                if (data.file_basename) {
-                    elements.saveFileBtn.href = "/download_file/" + encodeURIComponent(data.file_basename);
-                    elements.saveFileBtn.style.display = "inline-flex";
-                }
-                setFeedback(
-                    data.filename
-                        ? `Saved to: ${data.filename}`
-                        : "Movie downloaded successfully.",
-                    "success"
-                );
-                return "done";
-            }
-
-            if (status === "redirected") {
-                polling = false;
-                cancelling = false;
-                elements.downloadBtn.disabled = false;
-                elements.downloadBtn.innerHTML = defaultBtnHTML;
-                elements.cancelBtn.style.display = "none";
-                elements.saveFileBtn.style.display = "none";
-                setFeedback(
-                    data.message || "Opened directly in your browser. If it did not start automatically, click 'Direct Link'.",
-                    "info"
-                );
-                return "done";
-            }
-
-            if (status === "cancelled") {
-                polling = false;
-                cancelling = false;
-                elements.downloadBtn.disabled = false;
-                elements.downloadBtn.innerHTML = defaultBtnHTML;
-                elements.cancelBtn.style.display = "none";
-                elements.saveFileBtn.style.display = "none";
-                setFeedback("Download was cancelled.", "info");
-                return "done";
-            }
-
-            if (status === "error") {
-                polling = false;
-                cancelling = false;
-                elements.downloadBtn.disabled = false;
-                elements.downloadBtn.innerHTML = `<span>Retry Download</span>`;
-                elements.cancelBtn.style.display = "none";
-                elements.saveFileBtn.style.display = "none";
-                setFeedback(data.error || data.message || "Download failed.", "error");
-                return "done";
-            }
-
-            if (data.running) {
-                elements.downloadBtn.disabled = true;
-                elements.downloadBtn.innerHTML = `<span class="loading-spinner"></span><span>Downloading...</span>`;
-                elements.cancelBtn.style.display = "inline-flex";
-                elements.cancelBtn.disabled = cancelling || status === "cancelling";
-                elements.saveFileBtn.style.display = "none";
-                setFeedback("", "");
-            }
-
-            return "active";
+        function startDownload() {
+            if (!window.InfojoyDownloads) { setFeedback("Download manager did not load. Refresh the page.", "error"); return; }
+            currentJob = window.InfojoyDownloads.enqueue({
+                title: RAW_MOVIE_NAME, quality: RAW_QUALITY, poster: MOVIE_POSTER,
+                filename: suggestedFilename(), mode: IS_VERCEL ? "web" : "local",
+                detailsToken: DETAILS_TOKEN, directUrl: MOVIE_DOWNLOAD_URL
+            });
+            syncCard(currentJob);
         }
-
-        async function startDownload() {
-            if (IS_VERCEL) {
-                return startWebDownload();
-            }
-            if (polling) return;
-
-            polling = true;
-            cancelling = false;
-            clearTimeout(timer);
-
-            setFeedback("", "");
-            elements.saveFileBtn.style.display = "none";
-            elements.downloadBtn.disabled = true;
-            elements.downloadBtn.innerHTML = `<span class="loading-spinner"></span><span>Starting...</span>`;
-            elements.cancelBtn.style.display = "inline-flex";
-            elements.cancelBtn.disabled = false;
-            elements.cancelBtn.querySelector("span").textContent = "Cancel";
-            elements.title.textContent = "Starting turbo download...";
-            elements.progress.style.width = "0%";
-            elements.progress.classList.add("is-active");
-            elements.percentage.textContent = "0.00%";
-
-            try {
-                const response = await fetch("/start_download", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ details_token: DETAILS_TOKEN || "" })
-                });
-                const text = await response.text();
-                let data;
-                try {
-                    data = JSON.parse(text);
-                } catch (e) {
-                    throw new Error("Server returned an unexpected response.");
-                }
-
-                if (!response.ok || !data.success) {
-                    throw new Error(data.error || "Unable to start download.");
-                }
-
-                currentJobId = data.job_id || "";
-                checkStatus();
-            } catch (error) {
-                polling = false;
-                elements.progress.classList.remove("is-active");
-                elements.title.textContent = "Could not start download";
-                elements.downloadBtn.disabled = false;
-                elements.downloadBtn.innerHTML = defaultBtnHTML;
-                elements.cancelBtn.style.display = "none";
-                setFeedback(error.message, "error");
-            }
-        }
-
-        function nextPollDelay() {
-            return document.hidden ? 2500 : 750;
-        }
-
-        let statusRetryCount = 0;
-
-        async function checkStatus() {
-            if (!polling) return;
-            clearTimeout(timer);
-
-            try {
-                const url = currentJobId
-                    ? `/download_status?job_id=${encodeURIComponent(currentJobId)}`
-                    : "/download_status";
-                const response = await fetch(url, { cache: "no-store" });
-                const data = await response.json().catch(() => ({}));
-                if (response.status === 403 || response.status === 404 || response.status === 410) {
-                    polling = false;
-                    cancelling = false;
-                    elements.progress.classList.remove("is-active");
-                    elements.downloadBtn.disabled = false;
-                    elements.downloadBtn.innerHTML = defaultBtnHTML;
-                    elements.cancelBtn.style.display = "none";
-                    const errMsg = data.error || (
-                        response.status === 403
-                            ? "Access denied for this download session. Please search again."
-                            : "Download job expired or was not found. Please start again."
-                    );
-                    setFeedback(errMsg, "error");
-                    elements.title.textContent = response.status === 403 ? "Session access denied" : "Download expired";
-                    return;
-                }
-                if (!response.ok) {
-                    throw new Error(data.error || "Status check failed");
-                }
-                statusRetryCount = 0;
-                const state = applyStatusUI(data);
-
-                if (state === "active" && polling) {
-                    timer = setTimeout(checkStatus, nextPollDelay());
-                }
-            } catch (error) {
-                statusRetryCount++;
-                if (statusRetryCount >= 5) {
-                    polling = false;
-                    elements.progress.classList.remove("is-active");
-                    elements.downloadBtn.disabled = false;
-                    elements.downloadBtn.innerHTML = defaultBtnHTML;
-                    elements.cancelBtn.style.display = "none";
-                    setFeedback("Lost connection to status server. Refresh or retry the download.", "error");
-                    return;
-                }
-                if (polling) {
-                    timer = setTimeout(checkStatus, Math.min(5000, 1500 * statusRetryCount));
-                }
-            }
-        }
-
-        document.addEventListener("visibilitychange", function () {
-            if (!document.hidden && polling) {
-                clearTimeout(timer);
-                checkStatus();
-            }
+        if (downloadBtn) downloadBtn.addEventListener("click", startDownload);
+        if (pauseBtn) pauseBtn.addEventListener("click", function () {
+            const btn = document.querySelector(
+                `#dl-job-${currentJob && currentJob.id} [data-action="${currentJob && currentJob.status === "paused" ? "resume" : "pause"}"]`);
+            if (btn) btn.click(); else if (window.InfojoyDownloads) window.InfojoyDownloads.open();
+        });
+        if (cancelBtn) cancelBtn.addEventListener("click", function () {
+            const btn = document.querySelector(
+                `#dl-job-${currentJob && currentJob.id} [data-action="cancel"]`);
+            if (btn) btn.click();
         });
 
-        async function cancelDownload() {
-            if (IS_VERCEL) {
-                return cancelWebDownload();
-            }
-            if (!polling || cancelling) return;
-
-            cancelling = true;
-            elements.cancelBtn.disabled = true;
-            elements.cancelBtn.querySelector("span").textContent = "Cancelling...";
-
-            try {
-                const response = await fetch("/cancel_download", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ job_id: currentJobId || "" })
+        /* Manager script is deferred; wire up once it is ready, and adopt
+           a still-running local job so its progress shows in the dock. */
+        window.addEventListener("DOMContentLoaded", function () {
+            if (!window.InfojoyDownloads) return;
+            window.InfojoyDownloads.onUpdate(syncCard);
+            if (!IS_VERCEL && INITIAL_STATUS && INITIAL_STATUS.running) {
+                currentJob = window.InfojoyDownloads.enqueue({
+                    title: RAW_MOVIE_NAME, quality: RAW_QUALITY, poster: MOVIE_POSTER,
+                    filename: suggestedFilename(), mode: "local",
+                    detailsToken: DETAILS_TOKEN, directUrl: MOVIE_DOWNLOAD_URL,
+                    serverJobId: INITIAL_STATUS.job_id || ""
                 });
-                const data = await response.json();
-                if (!response.ok || !data.success) {
-                    throw new Error(data.error || "Cancel failed");
-                }
-            } catch (error) {
-                cancelling = false;
-                elements.cancelBtn.disabled = false;
-                elements.cancelBtn.querySelector("span").textContent = "Cancel";
             }
-        }
-
-        (function restoreInitialState() {
-            if (IS_VERCEL || !elements.downloadBtn) return;
-            const initialStatus = {{ download_status | tojson }};
-            if (!initialStatus) return;
-            if (initialStatus.job_id) currentJobId = initialStatus.job_id;
-
-            if (initialStatus.running) {
-                polling = true;
-                applyStatusUI(initialStatus);
-                checkStatus();
-            } else if (initialStatus.status && initialStatus.status !== "idle") {
-                applyStatusUI(initialStatus);
-            }
-        })();
+        });
     </script>
 </body>
 </html>

@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#0d0d0d">
+    <meta name="theme-color" content="#08090d">
     <title>INFOJOY Features — Movie Discovery &amp; Multi-Stream Download Engine</title>
     <meta name="description" content="Explore INFOJOY features including instant async movie discovery, rich TMDB posters and metadata, quality selection, and multi-stream turbo downloading.">
     <meta name="keywords" content="INFOJOY features, INFOJOY Movies, INFOJOY Movie Platform, movie discovery, multi-stream downloader">
@@ -48,11 +48,12 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900;1,62..125,100..900&family=IBM+Plex+Mono:wght@400;500&family=Source+Sans+3:ital,wght@0,300..700;1,300..700&display=swap" rel="stylesheet">
 
     <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=62">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=62">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=63">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=63">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=63">
 </head>
 
 <body>
@@ -67,7 +68,7 @@
         <section class="features-section page-hero-section">
             <div class="section-header">
                 <div>
-                    <span class="section-label">PLATFORM CAPABILITIES</span>
+                    <span class="section-label">Platform capabilities</span>
                     <h1>INFOJOY <span class="gradient-text">Features</span></h1>
                     <p>Engineered from movie search to quality selection and high-speed downloads for concurrent users.</p>
                 </div>
@@ -133,7 +134,7 @@
                     </div>
                     <h2>Live Telemetry Dashboard</h2>
                     <p>
-                        Track real-time percentage, MB/s transfer speed, downloaded vs total size, elapsed duration, and ETA with Start, Cancel, and Retry controls.
+                        Track real-time percentage, MB/s transfer speed, downloaded vs total size, elapsed duration, and ETA inside INFOJOY, with pause, resume, cancel, and retry controls.
                     </p>
                 </article>
 
@@ -164,6 +165,8 @@
 
     {% include "_footer.html" %}
 
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=62" defer></script>
+    {% include "_download_dock.html" %}
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=63" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=63" defer></script>
 </body>
 </html>
