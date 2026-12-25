@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#06070c">
+    <meta name="theme-color" content="#0d0d0d">
     <title>INFOJOY — Select Quality | {{ movie }}</title>
     <meta name="description" content="Choose your preferred resolution and edition for {{ movie }} on INFOJOY — Infinity of Joy.">
     <meta name="robots" content="noindex, nofollow">
@@ -14,61 +14,63 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style1.css') }}?v=50">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=62">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style1.css') }}?v=62">
 </head>
 
 <body>
     <div class="ambient ambient-purple" aria-hidden="true"></div>
     <div class="ambient ambient-cyan" aria-hidden="true"></div>
 
-    <header class="top-nav">
-        <a href="/" class="logo">
-            <span class="logo-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <polygon points="6 4 20 12 6 20 6 4"></polygon>
-                </svg>
-            </span>
-            <span>INFO<span class="gradient-text">JOY</span></span>
-        </a>
-
-        <div class="nav-actions">
-            <a href="/downloads" class="nav-link-btn">Downloads</a>
-            <a href="/" class="nav-link-btn">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="m12 19-7-7 7-7"></path>
-                    <path d="M19 12H5"></path>
-                </svg>
-                New Search
-            </a>
-        </div>
-    </header>
+    {% set active_page = 'search' %}
+    {% include "_header.html" %}
 
     <main class="quality-container">
         <div class="quality-form">
-            <div class="quality-header">
+            <div class="quality-hero">
                 {% if poster %}
                 <div class="quality-poster-wrap">
-                    <img src="{{ poster }}" alt="{{ movie }} poster" class="quality-poster" referrerpolicy="no-referrer" onerror="this.parentElement.style.display='none';">
+                    <img src="{{ poster }}" alt="{{ movie }} poster" class="quality-poster" referrerpolicy="no-referrer" decoding="async" onerror="this.parentElement.style.display='none';">
                 </div>
                 {% endif %}
-                <span class="quality-badge">
-                    <span class="badge-dot"></span>
-                    STEP 1 OF 2 • FORMAT SELECTION
-                </span>
 
-                <h1 class="movie-title-heading">{{ movie }}</h1>
-                <p>Choose your preferred video resolution &amp; edition below</p>
+                <div class="quality-header">
+                    <span class="quality-badge">
+                        <span class="badge-dot"></span>
+                        STEP 1 OF 2 • EDITION SELECTION
+                    </span>
+
+                    <h1 class="movie-title-heading">{{ (details.get('Movie') if details else '') or movie }}</h1>
+                    <p>Choose your preferred video resolution &amp; edition below</p>
+
+                    <div class="quality-meta-pills">
+                        {% if year %}<span class="meta-pill">{{ year }}</span>{% endif %}
+                        {% if details and details.get('TMDB Rating') %}<span class="meta-pill gold">★ {{ details.get('TMDB Rating') }}</span>{% endif %}
+                        {% if details and details.get('TMDB Runtime') %}<span class="meta-pill">{{ details.get('TMDB Runtime') }}</span>{% endif %}
+                        {% if details and details.get('Language') %}<span class="meta-pill">{{ details.get('Language') }}</span>{% endif %}
+                    </div>
+                </div>
             </div>
 
             <input type="hidden" id="movie" value="{{ movie }}">
             <input type="hidden" id="movieToken" value="{{ movie_token or '' }}">
 
             {% if counts %}
-            <div class="quality-options" id="qualityOptions">
+            <div class="quality-options" id="qualityOptions" role="radiogroup" aria-label="Available video qualities">
                 {% for item in counts %}
-                <button type="button" class="quality-btn" data-quality="{{ item }}">
-                    <span class="quality-name">{{ item }}</span>
+                {% set item_lower = item.lower() %}
+                <button type="button" class="quality-btn" data-quality="{{ item }}" role="radio" aria-checked="false">
+                    <span class="quality-label-group">
+                        <span class="quality-name">{{ item }}</span>
+                        <span class="quality-tier">
+                            {% if '4k' in item_lower or '2160' in item_lower %}ULTRA HD
+                            {% elif '1080' in item_lower %}FULL HD
+                            {% elif '720' in item_lower %}HD READY
+                            {% elif '480' in item_lower %}STANDARD
+                            {% else %}FORMAT{% endif %}
+                        </span>
+                    </span>
                     <span class="quality-check" aria-hidden="true">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                             <polyline points="20 6 9 17 4 12"></polyline>
@@ -97,26 +99,31 @@
                 </svg>
             </button>
 
-            <div id="message" class="message" role="status"></div>
+            <div id="message" class="message" role="status" aria-live="polite"></div>
         </div>
     </main>
 
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=62" defer></script>
     <script>
-        const movieBox = document.getElementById("movie");
-        const movieTokenBox = document.getElementById("movieToken");
-        const qualityButtons = document.querySelectorAll(".quality-btn");
-        const selectedQuality = document.getElementById("selectedQuality");
-        const selectButton = document.getElementById("selectButton");
-        const message = document.getElementById("message");
-        const defaultSelectHTML = selectButton.innerHTML;
+        (function () {
+            const movieBox = document.getElementById("movie");
+            const movieTokenBox = document.getElementById("movieToken");
+            const qualityButtons = Array.from(document.querySelectorAll(".quality-btn"));
+            const selectedQuality = document.getElementById("selectedQuality");
+            const selectButton = document.getElementById("selectButton");
+            const message = document.getElementById("message");
+            const defaultSelectHTML = selectButton.innerHTML;
 
-        let selected = "";
+            let selected = "";
 
-        qualityButtons.forEach(button => {
-            button.addEventListener("click", function() {
-                qualityButtons.forEach(btn => btn.classList.remove("active"));
-                this.classList.add("active");
-                selected = this.dataset.quality;
+            function selectCard(btn) {
+                qualityButtons.forEach(item => {
+                    item.classList.remove("active");
+                    item.setAttribute("aria-checked", "false");
+                });
+                btn.classList.add("active");
+                btn.setAttribute("aria-checked", "true");
+                selected = btn.dataset.quality;
                 selectedQuality.textContent = selected;
                 selectedQuality.classList.add("has-value");
                 message.textContent = "";
@@ -124,84 +131,96 @@
                 if (window.innerWidth <= 640) {
                     selectButton.scrollIntoView({ behavior: "smooth", block: "nearest" });
                 }
+            }
+
+            qualityButtons.forEach((button, idx) => {
+                button.addEventListener("click", function () {
+                    selectCard(this);
+                });
+                button.addEventListener("keydown", function (event) {
+                    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+                        event.preventDefault();
+                        const next = qualityButtons[(idx + 1) % qualityButtons.length];
+                        next.focus();
+                        selectCard(next);
+                    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+                        event.preventDefault();
+                        const prev = qualityButtons[(idx - 1 + qualityButtons.length) % qualityButtons.length];
+                        prev.focus();
+                        selectCard(prev);
+                    }
+                });
             });
-        });
 
-        // Auto-select if only one quality is available
-        if (qualityButtons.length === 1) {
-            qualityButtons[0].click();
-        }
-
-        function setProcessing(active) {
-            selectButton.disabled = active;
-            qualityButtons.forEach(btn => btn.disabled = active);
-            if (active) {
-                selectButton.innerHTML = `
-                    <span class="loading-spinner"></span>
-                    <span>Resolving Movie Link...</span>
-                `;
-            } else {
-                selectButton.innerHTML = defaultSelectHTML;
-            }
-        }
-
-        selectButton.addEventListener("click", async function() {
-            const movie = movieBox.value.trim();
-
-            if (!movie) {
-                message.textContent = "Movie name is missing.";
-                message.className = "message error";
-                return;
+            if (qualityButtons.length === 1) {
+                selectCard(qualityButtons[0]);
             }
 
-            if (!selected) {
-                message.textContent = "Please choose a video quality first.";
-                message.className = "message error";
-                return;
+            function setProcessing(active) {
+                selectButton.disabled = active;
+                qualityButtons.forEach(btn => btn.disabled = active);
+                if (active) {
+                    selectButton.innerHTML = `<span class="loading-spinner"></span><span>Resolving Movie Link...</span>`;
+                } else {
+                    selectButton.innerHTML = defaultSelectHTML;
+                }
             }
 
-            setProcessing(true);
-            message.textContent = "Fetching movie artwork and download stream...";
-            message.className = "message info";
+            selectButton.addEventListener("click", async function () {
+                const movie = movieBox.value.trim();
 
-            try {
-                const formData = new FormData();
-                formData.append("movie", movie);
-                formData.append("quality", selected);
-                if (movieTokenBox && movieTokenBox.value) {
-                    formData.append("movie_token", movieTokenBox.value);
+                if (!movie) {
+                    message.textContent = "Movie name is missing.";
+                    message.className = "message error";
+                    return;
                 }
 
-                const response = await fetch("{{ url_for('select_quality') }}", {
-                    method: "POST",
-                    body: formData
-                });
+                if (!selected) {
+                    message.textContent = "Please choose a video quality first.";
+                    message.className = "message error";
+                    return;
+                }
 
-                const text = await response.text();
-                let result;
+                setProcessing(true);
+                message.textContent = "Fetching movie artwork and download stream...";
+                message.className = "message info";
 
                 try {
-                    result = JSON.parse(text);
-                } catch (err) {
-                    console.error("SERVER RESPONSE:", text);
-                    window.location.href = "/?error=" + encodeURIComponent("Processing failed. Please try again.");
-                    return;
-                }
+                    const formData = new FormData();
+                    formData.append("movie", movie);
+                    formData.append("quality", selected);
+                    if (movieTokenBox && movieTokenBox.value) {
+                        formData.append("movie_token", movieTokenBox.value);
+                    }
 
-                if (!response.ok || !result.success) {
-                    const errMsg = result.error || "Quality processing failed.";
-                    window.location.href = result.redirect || ("/?error=" + encodeURIComponent(errMsg));
-                    return;
-                }
+                    const response = await fetch("{{ url_for('select_quality') }}", {
+                        method: "POST",
+                        body: formData
+                    });
 
-                message.textContent = "Ready! Opening movie page...";
-                message.className = "message success";
-                window.location.href = result.next || "/movie_details";
-            } catch (error) {
-                console.error("FETCH ERROR:", error);
-                window.location.href = "/?error=" + encodeURIComponent("Connection error: " + error.message);
-            }
-        });
+                    const text = await response.text();
+                    let result;
+                    try {
+                        result = JSON.parse(text);
+                    } catch (err) {
+                        window.location.href = "/?error=" + encodeURIComponent("Processing failed. Please try again.");
+                        return;
+                    }
+
+                    if (!response.ok || !result.success) {
+                        const errMsg = result.error || "Quality processing failed.";
+                        window.location.href = result.redirect || ("/?error=" + encodeURIComponent(errMsg));
+                        return;
+                    }
+
+                    message.textContent = "Ready! Opening movie page...";
+                    message.className = "message success";
+                    window.location.href = result.next || "/";
+                } catch (error) {
+                    window.location.href = "/?error=" + encodeURIComponent("Connection error: " + error.message);
+                }
+            });
+        })();
     </script>
 </body>
 </html>

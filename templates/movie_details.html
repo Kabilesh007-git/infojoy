@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#06070c">
+    <meta name="theme-color" content="#0d0d0d">
     <title>INFOJOY | {{ movie }}</title>
     <meta name="description" content="Explore details and download options for {{ movie }} on INFOJOY — Infinity of Joy.">
     <meta name="robots" content="noindex, nofollow">
@@ -14,8 +14,9 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style3.css') }}?v=50">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=62">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style3.css') }}?v=62">
 </head>
 
 <body>
@@ -29,35 +30,8 @@
         </div>
         <div class="background-overlay"></div>
 
-        <!-- NAVIGATION -->
-        <header class="navbar">
-            <a href="/" class="logo">
-                <span class="logo-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
-                    </svg>
-                </span>
-                <span>INFO<span class="gradient-text">JOY</span></span>
-            </a>
-
-            <div class="nav-actions">
-                <a href="/downloads" class="home-btn">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                        <polyline points="7 10 12 15 17 10"></polyline>
-                        <line x1="12" y1="15" x2="12" y2="3"></line>
-                    </svg>
-                    <span>My Downloads</span>
-                </a>
-                <a href="/" class="home-btn">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="m12 19-7-7 7-7"></path>
-                        <path d="M19 12H5"></path>
-                    </svg>
-                    <span>Search</span>
-                </a>
-            </div>
-        </header>
+        {% set active_page = 'details' %}
+        {% include "_header.html" %}
 
         <!-- MAIN CONTENT -->
         <main class="content">
@@ -71,6 +45,7 @@
                     class="poster"
                     id="moviePoster"
                     referrerpolicy="no-referrer"
+                    decoding="async"
                     onerror="this.style.display='none'; document.getElementById('posterFallback').style.display='flex';"
                 >
                 <div class="poster-placeholder" id="posterFallback" style="display:none;">
@@ -178,6 +153,20 @@
 
                 <!-- DOWNLOAD COMMAND CENTER -->
                 <div class="download-section" id="downloadCard" data-is-vercel="{{ 'true' if is_vercel else 'false' }}">
+                    <div class="download-movie-strip">
+                        {% if poster %}
+                        <img src="{{ poster }}" alt="" class="mini-poster" referrerpolicy="no-referrer" decoding="async" onerror="this.style.display='none';">
+                        {% endif %}
+                        <div class="mini-movie-meta">
+                            <strong>{{ movie }}</strong>
+                            <div class="mini-movie-tags">
+                                <span class="mini-quality-tag">{{ quality or 'Standard' }}</span>
+                                {% if details.get('File Size') %}<span>{{ details.get('File Size') }}</span>{% endif %}
+                                {% if details.get('Video Resolution') %}<span>• {{ details.get('Video Resolution') }}</span>{% endif %}
+                            </div>
+                        </div>
+                    </div>
+
                     <div class="download-header">
                         <div class="download-status-left">
                             <div class="status-pill" id="statusPill">
@@ -185,7 +174,7 @@
                                 <span id="statusBadgeText">READY</span>
                             </div>
                             <h2 id="downloadTitle">{% if is_vercel %}Ready for Web Download{% else %}Ready for Turbo Download{% endif %}</h2>
-                            <span class="mode-text" id="downloadMode">{% if is_vercel %}In-page streaming download directly to your device{% else %}Multi-stream accelerated downloader{% endif %}</span>
+                            <span class="mode-text" id="downloadMode">{% if is_vercel %}In-page streaming download directly to your device{% else %}Adaptive multi-stream downloader with resume{% endif %}</span>
                         </div>
 
                         <div class="percentage-box">
@@ -206,7 +195,7 @@
                         </div>
 
                         <div class="stat-item">
-                            <span>Transferred</span>
+                            <span>Downloaded</span>
                             <strong id="downloaded">0.00 MB</strong>
                         </div>
 
@@ -216,7 +205,7 @@
                         </div>
 
                         <div class="stat-item">
-                            <span>ETA</span>
+                            <span>Remaining</span>
                             <strong id="eta">00:00</strong>
                         </div>
                     </div>
@@ -268,9 +257,7 @@
                             </svg>
                             <span>Direct Link</span>
                         </a>
-                        {% endif %}
 
-                        {% if link %}
                         <button type="button" class="utility-btn" id="copyLinkBtn" data-link="{{ link }}">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -300,21 +287,24 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=62" defer></script>
     <script>
         const IS_VERCEL = {{ 'true' if is_vercel else 'false' }};
         const MOVIE_DOWNLOAD_URL = {{ (link or '') | tojson }};
         const RAW_MOVIE_NAME = {{ (movie or 'movie') | tojson }};
         const RAW_QUALITY = {{ (quality or '') | tojson }};
         const DETAILS_TOKEN = {{ (details_token or '') | tojson }};
-        const toastEl = document.getElementById("toast");
-        let toastTimer = null;
 
         function showToast(text) {
+            if (window.InfojoyUI) {
+                window.InfojoyUI.showToast(text);
+                return;
+            }
+            const toastEl = document.getElementById("toast");
             if (!toastEl) return;
             toastEl.textContent = text;
             toastEl.classList.add("show");
-            clearTimeout(toastTimer);
-            toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
+            setTimeout(() => toastEl.classList.remove("show"), 2600);
         }
 
         const copyLinkBtn = document.getElementById("copyLinkBtn");
@@ -358,11 +348,20 @@
             });
         }
 
+        let currentJobId = "";
         let polling = false;
         let cancelling = false;
         let timer = null;
         let webAbortController = null;
         let webDownloading = false;
+        const _lastDom = {};
+
+        function setTextIfChanged(el, key, value) {
+            if (_lastDom[key] !== value) {
+                _lastDom[key] = value;
+                el.textContent = value;
+            }
+        }
 
         function getSuggestedFilename() {
             let name = String(RAW_MOVIE_NAME || "movie").trim();
@@ -416,10 +415,7 @@
             setFeedback("", "");
             if (elements.saveFileBtn) elements.saveFileBtn.style.display = "none";
             elements.downloadBtn.disabled = true;
-            elements.downloadBtn.innerHTML = `
-                <span class="loading-spinner"></span>
-                <span>Connecting...</span>
-            `;
+            elements.downloadBtn.innerHTML = `<span class="loading-spinner"></span><span>Connecting...</span>`;
             elements.cancelBtn.style.display = "inline-flex";
             elements.cancelBtn.disabled = false;
             elements.cancelBtn.querySelector("span").textContent = "Cancel";
@@ -428,7 +424,6 @@
             let reader = null;
             let fileHandle = null;
 
-            // Open Save Picker immediately while user-gesture activation is still active (fixes Chrome/Edge fallback bug)
             if (supportsSavePicker) {
                 try {
                     fileHandle = await window.showSaveFilePicker({
@@ -484,7 +479,6 @@
                 : "";
 
             try {
-                // Step 1: Probe direct CORS first (fastest, zero server bandwidth when allowed)
                 let supportsRanges = false;
                 let directCorsFailed = false;
                 try {
@@ -520,7 +514,6 @@
                     directCorsFailed = true;
                 }
 
-                // Step 2: If direct CORS is blocked, switch automatically to signed same-origin Range proxy
                 if (directCorsFailed && proxyBaseUrl) {
                     applyStatusUI({
                         status: "connecting",
@@ -552,7 +545,6 @@
                     throw new TypeError("CORS blocked and no relay token available");
                 }
 
-                // Step 3: Multi-stream parallel Web Turbo (direct to disk via File System Access API)
                 const WEB_MULTIPART_MIN = 2 * 1024 * 1024;
                 const MAX_BLOB_BYTES = 450 * 1024 * 1024;
                 const canParallelWrite = Boolean(writable) && supportsRanges && totalBytes >= WEB_MULTIPART_MIN;
@@ -610,10 +602,10 @@
                         const now = performance.now();
                         samples.push([now, receivedBytes]);
                         while (samples.length > 2 && now - samples[0][0] > 1800) samples.shift();
-                        if (!force && now - lastUiUpdate < 160) return;
+                        if (!force && now - lastUiUpdate < 200) return;
                         const elapsedSec = Math.max((now - streamStart) / 1000, 0.001);
                         let speedBps = receivedBytes / elapsedSec;
-                        if (samples.length >= 2 && now - samples[0][0] >= 120) {
+                        if (samples.length >= 2 && now - samples[0][0] >= 150) {
                             speedBps = Math.max(0, (receivedBytes - samples[0][1]) / ((now - samples[0][0]) / 1000));
                         }
                         const pct = Math.min((receivedBytes / totalBytes) * 100, 100);
@@ -734,7 +726,6 @@
                     return;
                 }
 
-                // Single-stream fallback (only when not using chunked proxy)
                 if (usingProxy && !writable && totalBytes > MAX_BLOB_BYTES) {
                     throw new TypeError("This file is too large for in-memory download without Save File Picker support.");
                 }
@@ -765,7 +756,6 @@
                 }
 
                 const chunks = [];
-
                 if (!writable && totalBytes > MAX_BLOB_BYTES) {
                     webAbortController.abort();
                     webDownloading = false;
@@ -818,10 +808,10 @@
                         samples.shift();
                     }
 
-                    if (now - lastUiUpdate >= 180) {
+                    if (now - lastUiUpdate >= 200) {
                         const elapsedSec = Math.max((now - streamStart) / 1000, 0.001);
                         let speedBps = receivedBytes / elapsedSec;
-                        if (samples.length >= 2 && now - samples[0][0] >= 120) {
+                        if (samples.length >= 2 && now - samples[0][0] >= 150) {
                             speedBps = Math.max(0, (receivedBytes - samples[0][1]) / ((now - samples[0][0]) / 1000));
                         }
                         const pct = totalBytes > 0 ? Math.min((receivedBytes / totalBytes) * 100, 100) : 0;
@@ -991,6 +981,7 @@
         }
 
         function applyStatusUI(data) {
+            if (data.job_id) currentJobId = data.job_id;
             const status = data.status || "idle";
 
             elements.statusPill.className = "status-pill status-" + status;
@@ -1006,7 +997,7 @@
                 completed: "COMPLETED",
                 error: "FAILED"
             };
-            elements.statusBadgeText.textContent = badgeLabels[status] || status.toUpperCase();
+            setTextIfChanged(elements.statusBadgeText, "badge", badgeLabels[status] || status.toUpperCase());
 
             const titles = {
                 idle: IS_VERCEL ? "Ready for Web Download" : "Ready for Turbo Download",
@@ -1019,30 +1010,35 @@
                 completed: "Download completed!",
                 error: "Download failed"
             };
-            elements.title.textContent = titles[status] || data.message || "Processing";
+            setTextIfChanged(elements.title, "title", titles[status] || data.message || "Processing");
 
-            if (data.mode && data.mode !== "Ready") {
-                elements.mode.textContent = data.mode;
-            } else {
-                elements.mode.textContent = IS_VERCEL
+            const modeText = (data.mode && data.mode !== "Ready")
+                ? data.mode
+                : (IS_VERCEL
                     ? "In-page streaming download directly to your device"
-                    : "Multi-stream accelerated downloader";
-            }
+                    : "Adaptive multi-stream downloader with resume");
+            setTextIfChanged(elements.mode, "mode", modeText);
 
             let percentage = Number(data.percentage) || 0;
             percentage = Math.max(0, Math.min(100, percentage));
-            elements.percentage.textContent = percentage.toFixed(2) + "%";
-            elements.progress.style.width = percentage + "%";
-            elements.progressTrack.setAttribute("aria-valuenow", Math.round(percentage));
+            const pctStr = percentage.toFixed(2) + "%";
+            setTextIfChanged(elements.percentage, "pct", pctStr);
+            if (_lastDom.width !== pctStr) {
+                _lastDom.width = pctStr;
+                elements.progress.style.width = percentage + "%";
+                elements.progressTrack.setAttribute("aria-valuenow", String(Math.round(percentage)));
+            }
+            elements.progress.classList.toggle("is-active", Boolean(data.running));
 
-            elements.speed.textContent = (Number(data.speed) || 0).toFixed(2) + " MB/s";
+            setTextIfChanged(elements.speed, "speed", (Number(data.speed) || 0).toFixed(2) + " MB/s");
 
             const dlText = formatSize(data.downloaded);
             const totalVal = Number(data.total) || 0;
-            elements.downloaded.textContent = totalVal > 0 ? `${dlText} / ${formatSize(totalVal)}` : dlText;
+            const dlDisplay = totalVal > 0 ? `${dlText} / ${formatSize(totalVal)}` : dlText;
+            setTextIfChanged(elements.downloaded, "dl", dlDisplay);
 
-            elements.elapsed.textContent = data.elapsed || "00:00";
-            elements.eta.textContent = data.eta || "00:00";
+            setTextIfChanged(elements.elapsed, "elapsed", data.elapsed || "00:00");
+            setTextIfChanged(elements.eta, "eta", data.eta || "00:00");
 
             if (status === "completed") {
                 polling = false;
@@ -1102,10 +1098,7 @@
 
             if (data.running) {
                 elements.downloadBtn.disabled = true;
-                elements.downloadBtn.innerHTML = `
-                    <span class="loading-spinner"></span>
-                    <span>Downloading...</span>
-                `;
+                elements.downloadBtn.innerHTML = `<span class="loading-spinner"></span><span>Downloading...</span>`;
                 elements.cancelBtn.style.display = "inline-flex";
                 elements.cancelBtn.disabled = cancelling || status === "cancelling";
                 elements.saveFileBtn.style.display = "none";
@@ -1128,15 +1121,13 @@
             setFeedback("", "");
             elements.saveFileBtn.style.display = "none";
             elements.downloadBtn.disabled = true;
-            elements.downloadBtn.innerHTML = `
-                <span class="loading-spinner"></span>
-                <span>Starting...</span>
-            `;
+            elements.downloadBtn.innerHTML = `<span class="loading-spinner"></span><span>Starting...</span>`;
             elements.cancelBtn.style.display = "inline-flex";
             elements.cancelBtn.disabled = false;
             elements.cancelBtn.querySelector("span").textContent = "Cancel";
             elements.title.textContent = "Starting turbo download...";
             elements.progress.style.width = "0%";
+            elements.progress.classList.add("is-active");
             elements.percentage.textContent = "0.00%";
 
             try {
@@ -1157,9 +1148,11 @@
                     throw new Error(data.error || "Unable to start download.");
                 }
 
+                currentJobId = data.job_id || "";
                 checkStatus();
             } catch (error) {
                 polling = false;
+                elements.progress.classList.remove("is-active");
                 elements.title.textContent = "Could not start download";
                 elements.downloadBtn.disabled = false;
                 elements.downloadBtn.innerHTML = defaultBtnHTML;
@@ -1168,25 +1161,70 @@
             }
         }
 
+        function nextPollDelay() {
+            return document.hidden ? 2500 : 750;
+        }
+
+        let statusRetryCount = 0;
+
         async function checkStatus() {
             if (!polling) return;
             clearTimeout(timer);
 
             try {
-                const response = await fetch("/download_status", { cache: "no-store" });
-                const data = await response.json();
+                const url = currentJobId
+                    ? `/download_status?job_id=${encodeURIComponent(currentJobId)}`
+                    : "/download_status";
+                const response = await fetch(url, { cache: "no-store" });
+                const data = await response.json().catch(() => ({}));
+                if (response.status === 403 || response.status === 404 || response.status === 410) {
+                    polling = false;
+                    cancelling = false;
+                    elements.progress.classList.remove("is-active");
+                    elements.downloadBtn.disabled = false;
+                    elements.downloadBtn.innerHTML = defaultBtnHTML;
+                    elements.cancelBtn.style.display = "none";
+                    const errMsg = data.error || (
+                        response.status === 403
+                            ? "Access denied for this download session. Please search again."
+                            : "Download job expired or was not found. Please start again."
+                    );
+                    setFeedback(errMsg, "error");
+                    elements.title.textContent = response.status === 403 ? "Session access denied" : "Download expired";
+                    return;
+                }
+                if (!response.ok) {
+                    throw new Error(data.error || "Status check failed");
+                }
+                statusRetryCount = 0;
                 const state = applyStatusUI(data);
 
                 if (state === "active" && polling) {
-                    timer = setTimeout(checkStatus, 400);
+                    timer = setTimeout(checkStatus, nextPollDelay());
                 }
             } catch (error) {
-                console.error(error);
+                statusRetryCount++;
+                if (statusRetryCount >= 5) {
+                    polling = false;
+                    elements.progress.classList.remove("is-active");
+                    elements.downloadBtn.disabled = false;
+                    elements.downloadBtn.innerHTML = defaultBtnHTML;
+                    elements.cancelBtn.style.display = "none";
+                    setFeedback("Lost connection to status server. Refresh or retry the download.", "error");
+                    return;
+                }
                 if (polling) {
-                    timer = setTimeout(checkStatus, 1500);
+                    timer = setTimeout(checkStatus, Math.min(5000, 1500 * statusRetryCount));
                 }
             }
         }
+
+        document.addEventListener("visibilitychange", function () {
+            if (!document.hidden && polling) {
+                clearTimeout(timer);
+                checkStatus();
+            }
+        });
 
         async function cancelDownload() {
             if (IS_VERCEL) {
@@ -1199,7 +1237,11 @@
             elements.cancelBtn.querySelector("span").textContent = "Cancelling...";
 
             try {
-                const response = await fetch("/cancel_download", { method: "POST" });
+                const response = await fetch("/cancel_download", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ job_id: currentJobId || "" })
+                });
                 const data = await response.json();
                 if (!response.ok || !data.success) {
                     throw new Error(data.error || "Cancel failed");
@@ -1208,15 +1250,14 @@
                 cancelling = false;
                 elements.cancelBtn.disabled = false;
                 elements.cancelBtn.querySelector("span").textContent = "Cancel";
-                console.error(error);
             }
         }
 
-        // Restore active or completed download state if user navigates back
         (function restoreInitialState() {
             if (IS_VERCEL || !elements.downloadBtn) return;
             const initialStatus = {{ download_status | tojson }};
             if (!initialStatus) return;
+            if (initialStatus.job_id) currentJobId = initialStatus.job_id;
 
             if (initialStatus.running) {
                 polling = true;

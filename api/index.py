@@ -1,34 +1,42 @@
 import base64
-import ipaddress
+import gzip
 import json
+import logging
 import os
 import re
-import socket
+import secrets
 import sys
-import traceback
+import threading
+import time
+import uuid
+import warnings
 import zlib
+from collections import deque
 from datetime import datetime, timezone
-from threading import Thread, Lock
+from threading import BoundedSemaphore, Event, Lock, Thread
 from urllib.parse import urlparse
+from xml.sax.saxutils import escape as xml_escape
 
 import requests
 from flask import (
     Flask,
     Response,
-    render_template,
-    request,
-    jsonify,
-    send_from_directory,
     abort,
-    redirect,
-    url_for,
     flash,
     get_flashed_messages,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    send_from_directory,
+    session,
+    url_for,
 )
-from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from requests.adapters import HTTPAdapter
 
 # ============================================================
-# PROJECT ROOT
+# PROJECT ROOT & LOGGING
 # ============================================================
 
 BASE_DIR = os.path.dirname(
@@ -40,8 +48,20 @@ BASE_DIR = os.path.dirname(
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from processing_unit import rg
+_LOG_LEVEL_NAME = os.getenv("INFOJOY_LOG_LEVEL", "WARNING").strip().upper()
+_LOG_LEVEL = getattr(logging, _LOG_LEVEL_NAME, logging.WARNING)
+logging.basicConfig(
+    level=_LOG_LEVEL,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("infojoy.web")
+
 from downloader import MovieDownloader, get_download_folder
+from job_store import create_job_store
+from processing_unit import get_cache_stats, get_cached_titles, rg
+from extract import ExtractBG
+from security import safe_session_request, validate_safe_url
+from storage import create_storage_backend, is_safe_filename
 
 
 # ============================================================
@@ -63,34 +83,79 @@ app = Flask(
     static_folder=STATIC_DIR,
     static_url_path="/static",
 )
-app.secret_key = os.getenv("FLASK_SECRET_KEY", "infojoy-cinema-session-secret")
+
+_configured_secret = os.getenv("FLASK_SECRET_KEY", "").strip()
+SECRET_KEY_CONFIGURED = bool(_configured_secret)
+if _configured_secret:
+    _secret_key = _configured_secret
+elif os.getenv("INFOJOY_REQUIRE_SECRET_KEY", "0") == "1":
+    raise RuntimeError(
+        "FLASK_SECRET_KEY environment variable is required when INFOJOY_REQUIRE_SECRET_KEY=1."
+    )
+else:
+    _secret_key = secrets.token_hex(32)
+    warnings.warn(
+        "FLASK_SECRET_KEY is not set; using an ephemeral per-process secret key. "
+        "Set FLASK_SECRET_KEY in production so signed tokens and sessions remain "
+        "consistent across workers and restarts.",
+        RuntimeWarning,
+        stacklevel=1,
+    )
+
+app.secret_key = _secret_key
 app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=IS_VERCEL,
     SEND_FILE_MAX_AGE_DEFAULT=86400,
 )
 
-# Signed stateless serializer so Vercel serverless invocations share movie state
-_serializer = URLSafeTimedSerializer(app.secret_key, salt="infojoy-state-v1")
+# Signed stateless serializer so serverless invocations & stateless flows share movie state
+_serializer = URLSafeTimedSerializer(app.secret_key, salt="infojoy-state-v2")
 STATE_MAX_AGE = 60 * 60 * 4  # 4 hours
+_MAX_TOKEN_LENGTH = 32768
+_MAX_DECOMPRESSED_BYTES = 65536
+_JOB_ID_RE = re.compile(r"^[a-f0-9]{32}$")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 
-def _encode_state(payload: dict) -> str:
-    """Compress and cryptographically sign a JSON-serializable state dict."""
-    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+def _clean_query_text(raw: str, max_len: int = 120) -> str:
+    cleaned = _CONTROL_CHARS_RE.sub(" ", str(raw or "")).strip()
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].strip()
+    return cleaned
+
+
+def _encode_state(payload: dict, kind: str) -> str:
+    """Compress and cryptographically sign a typed JSON-serializable state dict."""
+    tagged = dict(payload)
+    tagged["_k"] = kind
+    raw = json.dumps(tagged, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     compressed = base64.urlsafe_b64encode(zlib.compress(raw, level=6)).decode("ascii")
     return _serializer.dumps(compressed)
 
 
-def _decode_state(token: str):
-    """Verify, decompress, and deserialize a signed state token."""
-    if not token:
+def _decode_state(token: str, expected_kind: str = None):
+    """Verify, bound-decompress, and deserialize a signed state token."""
+    if not token or not isinstance(token, str) or len(token) > _MAX_TOKEN_LENGTH:
         return None
     try:
         compressed = _serializer.loads(token, max_age=STATE_MAX_AGE)
-        raw = zlib.decompress(base64.urlsafe_b64decode(compressed.encode("ascii")))
+        if not isinstance(compressed, str) or len(compressed) > _MAX_TOKEN_LENGTH:
+            return None
+        raw_compressed = base64.urlsafe_b64decode(compressed.encode("ascii"))
+        decomp = zlib.decompressobj()
+        raw = decomp.decompress(raw_compressed, _MAX_DECOMPRESSED_BYTES + 1)
+        if len(raw) > _MAX_DECOMPRESSED_BYTES or decomp.unconsumed_tail:
+            return None
+        raw += decomp.flush(_MAX_DECOMPRESSED_BYTES - len(raw))
         data = json.loads(raw.decode("utf-8"))
-        return data if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        if expected_kind is not None and data.get("_k") != expected_kind:
+            return None
+        return data
     except (BadSignature, SignatureExpired, ValueError, TypeError, zlib.error):
         return None
 
@@ -155,12 +220,12 @@ def _serialize_stage1(data) -> str:
         "f": getattr(data, "fallback_poster", None),
         "d": _compact_details(getattr(data, "details", {}) or {}),
     }
-    return _encode_state(payload)
+    return _encode_state(payload, kind="stage1")
 
 
 def _restore_stage1(token: str):
-    payload = _decode_state(token)
-    if not payload or not payload.get("m") or not payload.get("q"):
+    payload = _decode_state(token, expected_kind="stage1")
+    if not payload or not payload.get("m") or not isinstance(payload.get("q"), list) or not payload["q"]:
         return None
 
     data = rg(payload["m"], "360")
@@ -169,12 +234,20 @@ def _restore_stage1(token: str):
     data.bg_poster = payload.get("b")
     data.fallback_poster = payload.get("f")
     data.details = payload.get("d") or {}
-    data.links = [_LinkStub(item.get("t", ""), item.get("h", "")) for item in payload.get("q", [])]
-    data.count = [item.get("t", "") for item in payload.get("q", []) if item.get("t")]
-    return data
+    data.links = [_LinkStub(item.get("t", ""), item.get("h", "")) for item in payload.get("q", []) if isinstance(item, dict)]
+    data.count = [item.get("t", "") for item in payload.get("q", []) if isinstance(item, dict) and item.get("t")]
+    return data if data.count else None
 
 
-def _serialize_details(movie: str, quality: str, poster, bg_poster, details: dict, final_link: str) -> str:
+def _serialize_details(
+    movie: str,
+    quality: str,
+    poster,
+    bg_poster,
+    details: dict,
+    final_link: str,
+    qualities: list = None,
+) -> str:
     payload = {
         "m": movie,
         "q": quality,
@@ -183,34 +256,72 @@ def _serialize_details(movie: str, quality: str, poster, bg_poster, details: dic
         "d": _compact_details(details),
         "l": final_link,
     }
-    return _encode_state(payload)
+    if qualities:
+        payload["qs"] = [str(x).strip() for x in qualities if str(x).strip()][:20]
+    return _encode_state(payload, kind="details")
 
 
 # ============================================================
-# GLOBAL DATA (used as warm cache / localhost turbo downloader)
+# ISOLATED PER-USER DOWNLOAD JOB REGISTRY
 # ============================================================
 
-current_data = None
-base_data = []
+_jobs_registry_lock = Lock()
+download_lock = _jobs_registry_lock  # Backwards-compatible alias
+_download_jobs = {}
+_JOB_STORE = create_job_store()
+_STORAGE = create_storage_backend(is_vercel=IS_VERCEL)
+_MAX_CONCURRENT_DOWNLOADS = max(1, int(os.getenv("INFOJOY_MAX_CONCURRENT_DOWNLOADS", "24") or "24"))
+_JOB_RETENTION_SECONDS = max(60, int(os.getenv("INFOJOY_JOB_RETENTION_SECONDS", "600") or "600"))
+_MAX_STORED_FINISHED_JOBS = 256
 
-data_lock = Lock()
-download_lock = Lock()
+
+def _get_owner_id() -> str:
+    """Return a stable, signed-cookie-backed identifier for the current browser session."""
+    uid = session.get("infojoy_uid")
+    if not uid or not isinstance(uid, str):
+        uid = secrets.token_urlsafe(16)
+        session["infojoy_uid"] = uid
+    return uid
 
 
-# ============================================================
-# DOWNLOAD STATUS
-# ============================================================
+def _movie_job_key(movie_name: str, quality: str) -> str:
+    return f"{str(movie_name or '').strip().lower()}::{str(quality or '').strip().lower()}"
 
-def _default_download_status():
+
+_DISPLAY_STATUS_MAP = {
+    "idle": "Waiting",
+    "waiting": "Waiting",
+    "starting": "Processing",
+    "connecting": "Processing",
+    "downloading": "Downloading",
+    "cancelling": "Processing",
+    "completed": "Completed",
+    "error": "Failed",
+    "failed": "Failed",
+    "cancelled": "Cancelled",
+    "expired": "Expired",
+}
+
+
+def _display_status_for(raw_status: str) -> str:
+    return _DISPLAY_STATUS_MAP.get(str(raw_status or "idle").lower(), "Waiting")
+
+
+def _default_download_status(job_id: str = ""):
     return {
+        "job_id": job_id,
         "status": "idle",
+        "display_status": "Waiting",
         "running": False,
         "completed": False,
         "cancelled": False,
         "cancel_requested": False,
+        "can_retry": False,
         "error": None,
         "movie_name": "",
         "quality": "",
+        "poster": "",
+        "details_url": "",
         "percentage": 0,
         "downloaded": 0,
         "total": 0,
@@ -221,16 +332,137 @@ def _default_download_status():
         "elapsed": "00:00",
         "filename": "",
         "file_basename": "",
-        "message": ""
+        "file_available": False,
+        "storage_backend": _STORAGE.backend_name,
+        "started_at": "",
+        "completed_at": "",
+        "expires_at": "",
+        "message": "",
     }
 
 
-download_status = _default_download_status()
+def _prune_finished_jobs_locked(now: float = None):
+    if now is None:
+        now = time.time()
+    finished = []
+    for jid, job in list(_download_jobs.items()):
+        with job["lock"]:
+            is_running = bool(job["status"].get("running"))
+        finished_at = job.get("finished_at")
+        if not is_running and finished_at is not None:
+            if now - finished_at > _JOB_RETENTION_SECONDS:
+                _download_jobs.pop(jid, None)
+            else:
+                finished.append((finished_at, jid))
+    if len(finished) > _MAX_STORED_FINISHED_JOBS:
+        finished.sort()
+        for _, jid in finished[: len(finished) - _MAX_STORED_FINISHED_JOBS]:
+            _download_jobs.pop(jid, None)
 
 
-def reset_download_status():
-    with download_lock:
-        download_status.update(_default_download_status())
+def _count_active_jobs_locked() -> int:
+    count = 0
+    for job in _download_jobs.values():
+        with job["lock"]:
+            if job["status"].get("running"):
+                count += 1
+    return count
+
+
+def _snapshot_job_status(job: dict) -> dict:
+    with job["lock"]:
+        snap = job["status"].copy()
+    st = str(snap.get("status") or "idle").lower()
+    snap["display_status"] = _display_status_for(st)
+    snap["storage_backend"] = _STORAGE.backend_name
+    if snap.get("completed") and snap.get("file_basename"):
+        snap["file_available"] = _STORAGE.exists(snap["file_basename"])
+    else:
+        snap["file_available"] = False
+    snap["can_retry"] = st in ("error", "failed", "cancelled", "expired") and bool(job.get("details_token"))
+    return snap
+
+
+def _persist_job_snapshot(job: dict) -> None:
+    """Mirror the current job snapshot to the configured JobStore (memory or Redis)."""
+    try:
+        snap = _snapshot_job_status(job)
+        snap["_updated_at"] = time.time()
+        snap["_owner_id"] = job["owner_id"]
+        _JOB_STORE.save_snapshot(
+            job["id"],
+            job["owner_id"],
+            snap,
+            ttl=_JOB_RETENTION_SECONDS,
+        )
+    except Exception as exc:
+        logger.debug("Job snapshot persistence skipped for %s: %s", job.get("id"), exc)
+
+
+def _get_owner_jobs(owner_id: str, limit: int = 20) -> list[dict]:
+    with _jobs_registry_lock:
+        _prune_finished_jobs_locked()
+        owned = [j for j in _download_jobs.values() if j["owner_id"] == owner_id]
+    owned.sort(key=lambda j: j["created_at"], reverse=True)
+    snaps = [_snapshot_job_status(j) for j in owned[:limit]]
+    seen_ids = {s.get("job_id") for s in snaps if s.get("job_id")}
+
+    # Merge any snapshots persisted in shared JobStore (e.g., across restarts or workers)
+    if len(snaps) < limit:
+        try:
+            stored_list = _JOB_STORE.list_owner_snapshots(owner_id, limit=limit)
+            for stored in stored_list:
+                jid = stored.get("job_id")
+                if not jid or jid in seen_ids:
+                    continue
+                if stored.get("_owner_id") and stored.get("_owner_id") != owner_id:
+                    continue
+                item = dict(stored)
+                item.pop("_owner_id", None)
+                item.setdefault("display_status", _display_status_for(item.get("status")))
+                snaps.append(item)
+                seen_ids.add(jid)
+                if len(snaps) >= limit:
+                    break
+        except Exception as exc:
+            logger.debug("JobStore owner merge skipped: %s", exc)
+
+    return snaps[:limit]
+
+
+def _get_owner_latest_status(owner_id: str, movie_key: str = None) -> dict:
+    with _jobs_registry_lock:
+        _prune_finished_jobs_locked()
+        owned = [
+            j for j in _download_jobs.values()
+            if j["owner_id"] == owner_id and (movie_key is None or j.get("movie_key") == movie_key)
+        ]
+    if not owned:
+        return _default_download_status()
+    owned.sort(key=lambda j: j["created_at"], reverse=True)
+    return _snapshot_job_status(owned[0])
+
+
+def _get_job_for_owner(job_id: str, owner_id: str):
+    """Return (job_dict, http_code, error_message)."""
+    if not job_id or not _JOB_ID_RE.fullmatch(job_id):
+        return None, 400, "Invalid download job ID."
+    with _jobs_registry_lock:
+        _prune_finished_jobs_locked()
+        job = _download_jobs.get(job_id)
+    if not job:
+        return None, 404, "Download job not found or expired."
+    if job["owner_id"] != owner_id:
+        return None, 403, "You do not have access to this download job."
+    return job, 200, None
+
+
+def _get_job_status_for_owner(job_id: str, owner_id: str):
+    """Return (status_copy, http_code, error_message)."""
+    job, code, err = _get_job_for_owner(job_id, owner_id)
+    if err:
+        return None, code, err
+    return _snapshot_job_status(job), 200, None
 
 
 def _format_file_size(size_bytes):
@@ -240,31 +472,227 @@ def _format_file_size(size_bytes):
 
 
 def _list_downloaded_files():
-    if IS_VERCEL:
-        return "Device Downloads", []
-    try:
-        folder = get_download_folder()
-    except (OSError, PermissionError):
-        return "Unavailable", []
-    items = []
-    try:
-        for entry in os.scandir(folder):
-            if not entry.is_file():
-                continue
-            if entry.name.endswith(".part"):
-                continue
-            stat = entry.stat()
-            items.append({
-                "name": entry.name,
-                "size_bytes": stat.st_size,
-                "size_display": _format_file_size(stat.st_size),
-                "modified": datetime.fromtimestamp(stat.st_mtime).strftime("%b %d, %Y • %I:%M %p"),
-                "mtime": stat.st_mtime
-            })
-        items.sort(key=lambda x: x["mtime"], reverse=True)
-    except OSError:
-        pass
-    return folder, items
+    return _STORAGE.location_label(), _STORAGE.list_files()
+
+
+# ============================================================
+# CONCURRENCY, RATE LIMITING, COMPRESSION, CACHE & POOLING
+# ============================================================
+
+_RATE_LOCK = Lock()
+_RATE_BUCKETS = {}
+_RATE_LAST_PRUNE = 0.0
+_RATE_LIMIT_SEARCH = max(5, int(os.getenv("INFOJOY_RATE_LIMIT_SEARCH", "30") or "30"))
+_RATE_LIMIT_PROXY = max(20, int(os.getenv("INFOJOY_RATE_LIMIT_PROXY", "160") or "160"))
+_RATE_LIMIT_DOWNLOAD = max(5, int(os.getenv("INFOJOY_RATE_LIMIT_DOWNLOAD", "20") or "20"))
+_RATE_WINDOW_SEC = 60
+_TRUST_PROXY_HEADERS = IS_VERCEL or os.getenv("INFOJOY_TRUST_PROXY", "0") == "1"
+
+_MAX_PROXY_CONCURRENCY = max(4, int(os.getenv("INFOJOY_MAX_PROXY_CONCURRENCY", "64") or "64"))
+_PROXY_GATE = BoundedSemaphore(_MAX_PROXY_CONCURRENCY)
+_PROXY_THREAD_LOCAL = threading.local()
+
+# Pre-rendered & pre-gzipped static HTML cache for ultra-fast public page serving
+_STATIC_HTML_LOCK = Lock()
+_STATIC_HTML_CACHE = {}
+
+_COMPRESSIBLE_TYPES = (
+    "text/html",
+    "text/css",
+    "text/plain",
+    "text/xml",
+    "application/json",
+    "application/javascript",
+    "application/xml",
+    "image/svg+xml",
+)
+
+
+def _client_ip() -> str:
+    if _TRUST_PROXY_HEADERS:
+        forwarded = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+        real_ip = (request.headers.get("X-Real-IP") or "").strip()
+        if real_ip:
+            return real_ip
+    return (request.remote_addr or "unknown").strip()
+
+
+def _check_rate_limit(scope: str, limit: int, window_sec: int = _RATE_WINDOW_SEC):
+    """Thread-safe sliding-window per-IP rate limiter. Returns (allowed, retry_after)."""
+    global _RATE_LAST_PRUNE
+    now = time.monotonic()
+    key = (scope, _client_ip())
+
+    with _RATE_LOCK:
+        if now - _RATE_LAST_PRUNE > 120 or len(_RATE_BUCKETS) > 4096:
+            cutoff = now - window_sec
+            stale_keys = [k for k, q in _RATE_BUCKETS.items() if not q or q[-1] < cutoff]
+            for k in stale_keys:
+                _RATE_BUCKETS.pop(k, None)
+            _RATE_LAST_PRUNE = now
+
+        bucket = _RATE_BUCKETS.get(key)
+        if bucket is None:
+            bucket = deque()
+            _RATE_BUCKETS[key] = bucket
+
+        cutoff = now - window_sec
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+
+        if len(bucket) >= limit:
+            retry_after = max(1, int(window_sec - (now - bucket[0])) + 1)
+            return False, retry_after
+
+        bucket.append(now)
+        return True, 0
+
+
+def _get_proxy_session() -> requests.Session:
+    sess = getattr(_PROXY_THREAD_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+        sess.mount("http://", adapter)
+        sess.mount("https://", adapter)
+        _PROXY_THREAD_LOCAL.session = sess
+    return sess
+
+
+def _serve_cached_page(cache_key: str, template_name: str, **context):
+    """Serve pre-rendered + pre-gzipped HTML for public pages to handle 100+ concurrent hits in <1ms."""
+    with _STATIC_HTML_LOCK:
+        entry = _STATIC_HTML_CACHE.get(cache_key)
+
+    if entry is None:
+        html_str = render_template(template_name, **context)
+        raw_bytes = html_str.encode("utf-8")
+        gz_bytes = gzip.compress(raw_bytes, compresslevel=6)
+        entry = (raw_bytes, gz_bytes)
+        with _STATIC_HTML_LOCK:
+            _STATIC_HTML_CACHE[cache_key] = entry
+
+    raw_bytes, gz_bytes = entry
+    accepts_gzip = "gzip" in (request.headers.get("Accept-Encoding") or "").lower()
+    if accepts_gzip and len(gz_bytes) < len(raw_bytes):
+        resp = Response(gz_bytes, status=200, mimetype="text/html; charset=utf-8")
+        resp.headers["Content-Encoding"] = "gzip"
+        resp.headers["Content-Length"] = str(len(gz_bytes))
+        resp.headers["Vary"] = "Accept-Encoding"
+        return resp
+
+    resp = Response(raw_bytes, status=200, mimetype="text/html; charset=utf-8")
+    resp.headers["Content-Length"] = str(len(raw_bytes))
+    resp.headers["Vary"] = "Accept-Encoding"
+    return resp
+
+
+@app.after_request
+def apply_perf_and_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+    if IS_VERCEL or request.is_secure:
+        response.headers.setdefault(
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains",
+        )
+
+    if (
+        request.method == "GET"
+        and response.status_code == 200
+        and request.path in ("/features", "/about", "/robots.txt", "/sitemap.xml", "/google270a3b9c6e96d6b4.html")
+        and "Cache-Control" not in response.headers
+    ):
+        response.headers["Cache-Control"] = "public, max-age=300, stale-while-revalidate=600"
+
+    if (
+        response.status_code == 200
+        and not response.direct_passthrough
+        and "Content-Encoding" not in response.headers
+        and "gzip" in (request.headers.get("Accept-Encoding") or "").lower()
+    ):
+        content_type = (response.content_type or "").split(";")[0].strip().lower()
+        if content_type in _COMPRESSIBLE_TYPES:
+            body = response.get_data()
+            if len(body) >= 1024:
+                compressed = gzip.compress(body, compresslevel=5)
+                if len(compressed) < len(body):
+                    response.set_data(compressed)
+                    response.headers["Content-Encoding"] = "gzip"
+                    response.headers["Content-Length"] = str(len(compressed))
+                    vary = response.headers.get("Vary", "")
+                    if "Accept-Encoding" not in vary:
+                        response.headers["Vary"] = (f"{vary}, Accept-Encoding" if vary else "Accept-Encoding")
+
+    return response
+
+
+# ============================================================
+# ERROR HANDLERS
+# ============================================================
+
+def _wants_json_error() -> bool:
+    if request.path in (
+        "/select_quality",
+        "/start_download",
+        "/cancel_download",
+        "/retry_download",
+        "/download_status",
+        "/status",
+        "/delete_file",
+        "/web_stream_chunk",
+        "/api/suggestions",
+        "/api/health",
+        "/api/download_jobs",
+    ):
+        return True
+    best = request.accept_mimetypes.best_match(["application/json", "text/html"])
+    return best == "application/json" and request.accept_mimetypes[best] > request.accept_mimetypes["text/html"]
+
+
+@app.errorhandler(404)
+def handle_404(err):
+    if _wants_json_error():
+        return jsonify({"success": False, "error": "Resource not found."}), 404
+    return render_template(
+        "error.html",
+        code=404,
+        title="Page Not Found",
+        message="The page or movie resource you requested could not be found or has expired.",
+        is_vercel=IS_VERCEL,
+    ), 404
+
+
+@app.errorhandler(429)
+def handle_429(err):
+    if _wants_json_error():
+        return jsonify({"success": False, "error": "Too many requests. Please slow down."}), 429
+    return render_template(
+        "error.html",
+        code=429,
+        title="Too Many Requests",
+        message="You have made too many requests in a short time. Please wait a moment and try again.",
+        is_vercel=IS_VERCEL,
+    ), 429
+
+
+@app.errorhandler(500)
+def handle_500(err):
+    logger.exception("Unhandled server error: %s", err)
+    if _wants_json_error():
+        return jsonify({"success": False, "error": "An internal server error occurred."}), 500
+    return render_template(
+        "error.html",
+        code=500,
+        title="Something Went Wrong",
+        message="An unexpected error occurred while processing your request. Please try again.",
+        is_vercel=IS_VERCEL,
+    ), 500
 
 
 # ============================================================
@@ -272,10 +700,123 @@ def _list_downloaded_files():
 # ============================================================
 
 @app.route("/health")
+@app.route("/api/health")
 def health():
+    with _jobs_registry_lock:
+        active_jobs = _count_active_jobs_locked()
+
+    job_store_health = _JOB_STORE.health()
+    storage_health = _STORAGE.health()
+    cache_stats = get_cache_stats()
+
+    warnings_list = []
+    if not SECRET_KEY_CONFIGURED:
+        warnings_list.append("FLASK_SECRET_KEY is not configured; sessions and signed tokens use an ephemeral key.")
+    if not storage_health.get("persistent"):
+        warnings_list.append("Persistent server storage is not configured; downloads are delivered directly to the browser.")
+    if not job_store_health.get("ok"):
+        warnings_list.append("Shared job store reported an error.")
+    if not storage_health.get("ok"):
+        warnings_list.append("Storage backend is unavailable.")
+
+    api_status = "online"
+    search_status = "online"
+    storage_status = "online" if (storage_health.get("ok") and storage_health.get("persistent")) else ("degraded" if storage_health.get("ok") else "unavailable")
+    job_store_status = "online" if job_store_health.get("ok") else "unavailable"
+
+    if not job_store_health.get("ok") or not storage_health.get("ok"):
+        overall_status = "unavailable"
+    elif (IS_VERCEL and not SECRET_KEY_CONFIGURED) or not storage_health.get("persistent"):
+        overall_status = "degraded"
+    else:
+        overall_status = "online"
+
     return jsonify({
         "status": "ok",
+        "overall_status": overall_status,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
         "environment": "vercel" if IS_VERCEL else "local",
+        "secret_key_configured": SECRET_KEY_CONFIGURED,
+        "active_download_jobs": active_jobs,
+        "components": {
+            "api": {"status": api_status, "label": "API Server"},
+            "search": {
+                "status": search_status,
+                "label": "Search Service",
+                "cached_titles": cache_stats.get("stage1_entries", 0),
+                "hit_rate_pct": cache_stats.get("hit_rate_pct", 0.0),
+            },
+            "storage": {
+                "status": storage_status,
+                "label": "Storage",
+                "backend": storage_health.get("backend", "unknown"),
+                "persistent": bool(storage_health.get("persistent")),
+            },
+            "job_store": {
+                "status": job_store_status,
+                "label": "Job Store",
+                "backend": job_store_health.get("backend", "unknown"),
+            },
+        },
+        "warnings": warnings_list,
+        "job_store": job_store_health,
+        "storage": storage_health,
+        "cache": cache_stats,
+        "limits": {
+            "search_per_min_per_ip": _RATE_LIMIT_SEARCH,
+            "proxy_per_min_per_ip": _RATE_LIMIT_PROXY,
+            "max_proxy_concurrency": _MAX_PROXY_CONCURRENCY,
+            "max_concurrent_downloads": _MAX_CONCURRENT_DOWNLOADS,
+        },
+    })
+
+
+@app.route("/api/suggestions")
+def api_suggestions():
+    """Return real search suggestions from backend cache and live TMDB search (no fabricated data)."""
+    allowed, retry_after = _check_rate_limit("search", _RATE_LIMIT_SEARCH * 2)
+    if not allowed:
+        resp = jsonify({"success": False, "suggestions": [], "error": "Too many suggestion requests."})
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
+
+    query = _clean_query_text(request.args.get("q", ""), max_len=80)
+    if len(query) < 2:
+        return jsonify({
+            "success": True,
+            "query": query,
+            "suggestions": get_cached_titles("", limit=5),
+        })
+
+    suggestions = get_cached_titles(query, limit=6)
+    seen = {s["title"].lower() for s in suggestions if s.get("title")}
+
+    # Query TMDB search cache / live TMDB only if we have fewer than 6 cached results
+    if len(suggestions) < 6 and request.args.get("live", "1") != "0":
+        try:
+            extractor = ExtractBG(query)
+            cards = extractor.prefetch_search() or []
+            for card in cards:
+                titles = card.get("titles") or []
+                title = str(titles[0]).strip() if titles else ""
+                if not title or title.lower() in seen:
+                    continue
+                seen.add(title.lower())
+                suggestions.append({
+                    "title": title,
+                    "year": card.get("year") or "",
+                    "poster": card.get("poster") or "",
+                    "source": "tmdb",
+                })
+                if len(suggestions) >= 6:
+                    break
+        except Exception as exc:
+            logger.debug("Live suggestion lookup failed for '%s': %s", query, exc)
+
+    return jsonify({
+        "success": True,
+        "query": query,
+        "suggestions": suggestions[:6],
     })
 
 
@@ -301,40 +842,8 @@ def inject_seo_globals():
 
 
 def _is_safe_proxy_url(url: str) -> bool:
-    """Block non-HTTP(S) schemes and private/loopback/metadata hosts."""
-    if not url:
-        return False
-    try:
-        parsed = urlparse(url)
-    except Exception:
-        return False
-    if parsed.scheme not in ("http", "https"):
-        return False
-    hostname = (parsed.hostname or "").strip().lower()
-    if not hostname:
-        return False
-    blocked_names = {
-        "localhost",
-        "metadata.google.internal",
-        "metadata.goog",
-        "169.254.169.254",
-    }
-    if hostname in blocked_names or hostname.endswith(".local"):
-        return False
-    try:
-        ip = ipaddress.ip_address(hostname)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            return False
-    except ValueError:
-        try:
-            resolved = socket.getaddrinfo(hostname, None, proto=socket.IPPROTO_TCP)
-            for _, _, _, _, sockaddr in resolved:
-                ip = ipaddress.ip_address(sockaddr[0])
-                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-                    return False
-        except OSError:
-            return False
-    return True
+    ok, _ = validate_safe_url(url, resolve_dns=True)
+    return ok
 
 
 def _proxy_headers(url: str, range_header: str = None) -> dict:
@@ -348,7 +857,7 @@ def _proxy_headers(url: str, range_header: str = None) -> dict:
         "Accept": "*/*",
         "Accept-Encoding": "identity",
         "Accept-Language": "en-US,en;q=0.9",
-        "Connection": "close",
+        "Connection": "keep-alive",
     }
     if parsed.scheme and parsed.netloc:
         headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}/"
@@ -357,181 +866,284 @@ def _proxy_headers(url: str, range_header: str = None) -> dict:
     return headers
 
 
+_GOOGLE_VERIFICATION_CONTENT = None
+_GOOGLE_VERIFICATION_LOADED = False
+
+
 @app.route("/google270a3b9c6e96d6b4.html")
 def google_verification():
-    public_dir = os.path.join(BASE_DIR, "public")
-    if os.path.isfile(os.path.join(public_dir, "google270a3b9c6e96d6b4.html")):
-        return send_from_directory(public_dir, "google270a3b9c6e96d6b4.html")
-    return send_from_directory(BASE_DIR, "google270a3b9c6e96d6b4.html")
+    global _GOOGLE_VERIFICATION_CONTENT, _GOOGLE_VERIFICATION_LOADED
+    if not _GOOGLE_VERIFICATION_LOADED:
+        public_path = os.path.join(BASE_DIR, "public", "google270a3b9c6e96d6b4.html")
+        root_path = os.path.join(BASE_DIR, "google270a3b9c6e96d6b4.html")
+        target = public_path if os.path.isfile(public_path) else root_path
+        if os.path.isfile(target):
+            with open(target, "rb") as f:
+                _GOOGLE_VERIFICATION_CONTENT = f.read()
+        _GOOGLE_VERIFICATION_LOADED = True
+    if _GOOGLE_VERIFICATION_CONTENT is None:
+        abort(404)
+    return Response(_GOOGLE_VERIFICATION_CONTENT, mimetype="text/html; charset=utf-8")
+
+
+_ROBOTS_TXT_CACHE = None
 
 
 @app.route("/robots.txt")
 def robots_txt():
-    lines = [
-        "User-agent: *",
-        "Allow: /",
-        "Allow: /features",
-        "Allow: /about",
-        "Disallow: /downdload",
-        "Disallow: /select_quality",
-        "Disallow: /movie_details",
-        "Disallow: /start_download",
-        "Disallow: /cancel_download",
-        "Disallow: /download_status",
-        "Disallow: /status",
-        "Disallow: /download_file/",
-        "Disallow: /delete_file",
-        "Disallow: /web_stream_chunk",
-        "Disallow: /health",
-        "Disallow: /downloads",
-        "",
-        f"Sitemap: {SITE_URL}/sitemap.xml",
-    ]
-    return Response("\n".join(lines) + "\n", mimetype="text/plain; charset=utf-8")
+    global _ROBOTS_TXT_CACHE
+    if _ROBOTS_TXT_CACHE is None:
+        lines = [
+            "User-agent: *",
+            "Allow: /",
+            "Allow: /features",
+            "Allow: /about",
+            "Allow: /google270a3b9c6e96d6b4.html",
+            "Disallow: /downdload",
+            "Disallow: /select_quality",
+            "Disallow: /movie_details",
+            "Disallow: /start_download",
+            "Disallow: /cancel_download",
+            "Disallow: /retry_download",
+            "Disallow: /download_status",
+            "Disallow: /status",
+            "Disallow: /download_file/",
+            "Disallow: /delete_file",
+            "Disallow: /web_stream_chunk",
+            "Disallow: /health",
+            "Disallow: /downloads",
+            "",
+            f"Sitemap: {SITE_URL}/sitemap.xml",
+        ]
+        _ROBOTS_TXT_CACHE = ("\n".join(lines) + "\n").encode("utf-8")
+    return Response(_ROBOTS_TXT_CACHE, mimetype="text/plain; charset=utf-8")
+
+
+_SITEMAP_CACHE = {"date": "", "xml": b""}
 
 
 @app.route("/sitemap.xml")
 def sitemap_xml():
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    pages = [
-        (f"{SITE_URL}/", "daily", "1.0"),
-        (f"{SITE_URL}/features", "weekly", "0.8"),
-        (f"{SITE_URL}/about", "monthly", "0.8"),
-    ]
-    xml_parts = [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-    ]
-    for loc, changefreq, priority in pages:
-        xml_parts.extend([
-            "  <url>",
-            f"    <loc>{loc}</loc>",
-            f"    <lastmod>{today}</lastmod>",
-            f"    <changefreq>{changefreq}</changefreq>",
-            f"    <priority>{priority}</priority>",
-            "  </url>",
-        ])
-    xml_parts.append("</urlset>")
-    return Response("\n".join(xml_parts) + "\n", mimetype="application/xml; charset=utf-8")
+    if _SITEMAP_CACHE["date"] != today or not _SITEMAP_CACHE["xml"]:
+        pages = [
+            (f"{SITE_URL}/", "daily", "1.0"),
+            (f"{SITE_URL}/features", "weekly", "0.8"),
+            (f"{SITE_URL}/about", "monthly", "0.8"),
+        ]
+        xml_parts = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        ]
+        for loc, changefreq, priority in pages:
+            xml_parts.extend([
+                "  <url>",
+                f"    <loc>{xml_escape(loc)}</loc>",
+                f"    <lastmod>{today}</lastmod>",
+                f"    <changefreq>{changefreq}</changefreq>",
+                f"    <priority>{priority}</priority>",
+                "  </url>",
+            ])
+        xml_parts.append("</urlset>")
+        _SITEMAP_CACHE["date"] = today
+        _SITEMAP_CACHE["xml"] = ("\n".join(xml_parts) + "\n").encode("utf-8")
+    return Response(_SITEMAP_CACHE["xml"], mimetype="application/xml; charset=utf-8")
 
 
 @app.route("/web_stream_chunk")
 def web_stream_chunk():
-    """Signed same-origin HTTP Range chunk proxy to bypass third-party CORS on web downloads."""
+    """Signed same-origin HTTP Range chunk proxy with strict SSRF & redirect validation."""
+    allowed, retry_after = _check_rate_limit("proxy", _RATE_LIMIT_PROXY)
+    if not allowed:
+        resp = jsonify({"ok": False, "error": "Too many chunk requests. Please slow down."})
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
+
     token = request.args.get("t", "").strip()
-    token_data = _decode_state(token) if token else None
+    token_data = _decode_state(token, expected_kind="details") if token else None
     if not token_data or not token_data.get("l"):
-        return jsonify({"ok": False, "error": "Invalid or expired download session."}), 403
+        return jsonify({
+            "ok": False,
+            "error_code": "session_expired",
+            "source": "infojoy_auth",
+            "error": "Your download session has expired or is invalid. Please search for the movie again to refresh the link.",
+        }), 403
 
     target_url = str(token_data["l"]).strip()
     if not _is_safe_proxy_url(target_url):
-        return jsonify({"ok": False, "error": "Unsupported media host."}), 403
+        return jsonify({
+            "ok": False,
+            "error_code": "ssrf_blocked",
+            "source": "infojoy_security",
+            "error": "This media host is blocked by security policy.",
+        }), 403
 
-    probe = request.args.get("probe") == "1"
-    if probe:
-        try:
-            with requests.get(
-                target_url,
-                headers=_proxy_headers(target_url, "bytes=0-0"),
-                stream=True,
-                timeout=(8, 12),
-                allow_redirects=True,
-            ) as resp:
-                content_type = (resp.headers.get("Content-Type") or "").lower()
-                if "text/html" in content_type:
+    if not _PROXY_GATE.acquire(timeout=8):
+        return jsonify({"ok": False, "error": "Server proxy is busy. Please retry shortly."}), 503
+
+    try:
+        proxy_session = _get_proxy_session()
+        probe = request.args.get("probe") == "1"
+        if probe:
+            try:
+                resp = safe_session_request(
+                    proxy_session,
+                    "GET",
+                    target_url,
+                    headers_factory=lambda u: _proxy_headers(u, "bytes=0-0"),
+                    stream=True,
+                    timeout=(8, 12),
+                )
+                with resp:
+                    if resp.status_code == 403:
+                        return jsonify({
+                            "ok": False,
+                            "status": 403,
+                            "error_code": "upstream_403",
+                            "source": "upstream_media",
+                            "error": "The media provider denied access (HTTP 403). Search again to refresh the link.",
+                        }), 502
+                    if resp.status_code == 404:
+                        return jsonify({
+                            "ok": False,
+                            "status": 404,
+                            "error_code": "upstream_404",
+                            "source": "upstream_media",
+                            "error": "The media file was not found on the provider (HTTP 404).",
+                        }), 502
+
+                    content_type = (resp.headers.get("Content-Type") or "").lower()
+                    if "text/html" in content_type:
+                        return jsonify({
+                            "ok": False,
+                            "status": resp.status_code,
+                            "error": "Media server returned a web page instead of a video file.",
+                        }), 502
+
+                    supports_ranges = resp.status_code == 206
+                    total_bytes = 0
+                    if supports_ranges:
+                        cr = resp.headers.get("Content-Range") or ""
+                        if "/" in cr:
+                            total_part = cr.rsplit("/", 1)[-1].strip()
+                            if total_part.isdigit():
+                                total_bytes = int(total_part)
+                    elif resp.ok:
+                        cl = resp.headers.get("Content-Length") or ""
+                        if cl.strip().isdigit():
+                            total_bytes = int(cl.strip())
+
                     return jsonify({
-                        "ok": False,
+                        "ok": resp.status_code in (200, 206),
                         "status": resp.status_code,
-                        "error": "Media server returned a web page instead of a video file.",
-                    }), 502
+                        "supports_ranges": supports_ranges,
+                        "total": total_bytes,
+                        "content_type": content_type or "video/mp4",
+                    }), 200 if resp.status_code in (200, 206) else 502
+            except ValueError:
+                return jsonify({"ok": False, "error": "Media redirect blocked."}), 403
+            except requests.RequestException as e:
+                logger.warning("Proxy probe failed: %s", e)
+                return jsonify({"ok": False, "error": "Upstream media server is currently unreachable."}), 502
 
-                supports_ranges = resp.status_code == 206
-                total_bytes = 0
-                if supports_ranges:
-                    cr = resp.headers.get("Content-Range") or ""
-                    if "/" in cr:
-                        total_part = cr.rsplit("/", 1)[-1].strip()
-                        if total_part.isdigit():
-                            total_bytes = int(total_part)
-                elif resp.ok:
-                    cl = resp.headers.get("Content-Length") or ""
-                    if cl.strip().isdigit():
-                        total_bytes = int(cl.strip())
+        range_header = (request.headers.get("Range") or "").strip()
+        match = re.fullmatch(r"bytes=(\d+)-(\d+)", range_header)
+        if not match:
+            return jsonify({"ok": False, "error": "A bounded Range header is required."}), 400
 
-                return jsonify({
-                    "ok": resp.status_code in (200, 206),
-                    "status": resp.status_code,
-                    "supports_ranges": supports_ranges,
-                    "total": total_bytes,
-                    "content_type": content_type or "video/mp4",
-                }), 200 if resp.status_code in (200, 206) else 502
-        except requests.RequestException as e:
-            return jsonify({"ok": False, "error": f"Upstream media server unreachable: {e}"}), 502
+        start = int(match.group(1))
+        end = int(match.group(2))
+        if end < start:
+            return jsonify({"ok": False, "error": "Invalid byte range."}), 400
+        if (end - start + 1) > PROXY_MAX_CHUNK_BYTES:
+            end = start + PROXY_MAX_CHUNK_BYTES - 1
 
-    range_header = (request.headers.get("Range") or "").strip()
-    match = re.fullmatch(r"bytes=(\d+)-(\d+)", range_header)
-    if not match:
-        return jsonify({"ok": False, "error": "A bounded Range header is required."}), 400
-
-    start = int(match.group(1))
-    end = int(match.group(2))
-    if end < start:
-        return jsonify({"ok": False, "error": "Invalid byte range."}), 400
-    if (end - start + 1) > PROXY_MAX_CHUNK_BYTES:
-        end = start + PROXY_MAX_CHUNK_BYTES - 1
-
-    try:
-        upstream = requests.get(
-            target_url,
-            headers=_proxy_headers(target_url, f"bytes={start}-{end}"),
-            stream=True,
-            timeout=(10, 45),
-            allow_redirects=True,
-        )
-    except requests.RequestException as e:
-        return jsonify({"ok": False, "error": f"Media stream error: {e}"}), 502
-
-    if upstream.status_code not in (200, 206):
-        status_code = upstream.status_code
-        upstream.close()
-        return jsonify({"ok": False, "error": f"Media server returned HTTP {status_code}"}), 502
-
-    content_type = (upstream.headers.get("Content-Type") or "video/mp4").strip()
-    if "text/html" in content_type.lower():
-        upstream.close()
-        return jsonify({"ok": False, "error": "Media server returned HTML instead of video."}), 502
-
-    chunks = []
-    bytes_read = 0
-    max_len = end - start + 1
-    try:
-        for chunk in upstream.iter_content(chunk_size=128 * 1024):
-            if not chunk:
-                continue
-            remaining = max_len - bytes_read
-            if remaining <= 0:
+        upstream = None
+        for attempt in range(2):
+            try:
+                upstream = safe_session_request(
+                    proxy_session,
+                    "GET",
+                    target_url,
+                    headers_factory=lambda u: _proxy_headers(u, f"bytes={start}-{end}"),
+                    stream=True,
+                    timeout=(10, 40),
+                )
                 break
-            if len(chunk) > remaining:
-                chunk = chunk[:remaining]
-            chunks.append(chunk)
-            bytes_read += len(chunk)
+            except ValueError:
+                return jsonify({"ok": False, "error": "Media redirect blocked."}), 403
+            except requests.RequestException as e:
+                if attempt == 0:
+                    time.sleep(0.15)
+                    continue
+                logger.warning("Proxy stream error: %s", e)
+                return jsonify({"ok": False, "error": "Media stream could not be retrieved."}), 502
+
+        if upstream.status_code not in (200, 206):
+            status_code = upstream.status_code
+            upstream.close()
+            if status_code == 403:
+                return jsonify({
+                    "ok": False,
+                    "error_code": "upstream_403",
+                    "source": "upstream_media",
+                    "upstream_status": 403,
+                    "error": "The media provider denied access (HTTP 403). The link may have expired — search again for a fresh link.",
+                }), 502
+            if status_code == 404:
+                return jsonify({
+                    "ok": False,
+                    "error_code": "upstream_404",
+                    "source": "upstream_media",
+                    "upstream_status": 404,
+                    "error": "The media file was not found on the provider (HTTP 404). It may have been removed or moved.",
+                }), 502
+            return jsonify({
+                "ok": False,
+                "error_code": f"upstream_{status_code}",
+                "source": "upstream_media",
+                "upstream_status": status_code,
+                "error": f"Media server returned HTTP {status_code}.",
+            }), 502
+
+        content_type = (upstream.headers.get("Content-Type") or "video/mp4").strip()
+        if "text/html" in content_type.lower():
+            upstream.close()
+            return jsonify({"ok": False, "error": "Media server returned HTML instead of video."}), 502
+
+        chunks = []
+        bytes_read = 0
+        max_len = end - start + 1
+        try:
+            for chunk in upstream.iter_content(chunk_size=128 * 1024):
+                if not chunk:
+                    continue
+                remaining = max_len - bytes_read
+                if remaining <= 0:
+                    break
+                if len(chunk) > remaining:
+                    chunk = chunk[:remaining]
+                chunks.append(chunk)
+                bytes_read += len(chunk)
+        finally:
+            upstream.close()
+
+        data_bytes = b"".join(chunks)
+        resp_headers = {
+            "Content-Type": content_type,
+            "Content-Length": str(len(data_bytes)),
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if upstream.headers.get("Content-Range"):
+            resp_headers["Content-Range"] = upstream.headers["Content-Range"]
+        else:
+            resp_headers["Content-Range"] = f"bytes {start}-{start + max(0, len(data_bytes) - 1)}/*"
+
+        return Response(data_bytes, status=206 if upstream.status_code == 206 else 200, headers=resp_headers)
     finally:
-        upstream.close()
-
-    data_bytes = b"".join(chunks)
-    resp_headers = {
-        "Content-Type": content_type,
-        "Content-Length": str(len(data_bytes)),
-        "Accept-Ranges": "bytes",
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-    }
-    if upstream.headers.get("Content-Range"):
-        resp_headers["Content-Range"] = upstream.headers["Content-Range"]
-    else:
-        resp_headers["Content-Range"] = f"bytes {start}-{start + max(0, len(data_bytes) - 1)}/*"
-
-    return Response(data_bytes, status=206 if upstream.status_code == 206 else 200, headers=resp_headers)
+        _PROXY_GATE.release()
 
 
 # ============================================================
@@ -542,17 +1154,20 @@ def web_stream_chunk():
 def home():
     flashed = get_flashed_messages()
     msg = flashed[0] if flashed else request.args.get("error", "")
+    msg = _clean_query_text(msg, max_len=240) if msg else ""
+    if not msg:
+        return _serve_cached_page("home", "index.html", message="", is_vercel=IS_VERCEL)
     return render_template("index.html", message=msg, is_vercel=IS_VERCEL)
 
 
 @app.route("/features")
 def features():
-    return render_template("features.html", is_vercel=IS_VERCEL)
+    return _serve_cached_page("features", "features.html", is_vercel=IS_VERCEL)
 
 
 @app.route("/about")
 def about():
-    return render_template("about.html", is_vercel=IS_VERCEL)
+    return _serve_cached_page("about", "about.html", is_vercel=IS_VERCEL)
 
 
 # ============================================================
@@ -560,43 +1175,15 @@ def about():
 # ============================================================
 
 def downdload_process(movie):
-    global current_data
-
+    """Run movie discovery in request-isolated state so 100+ users never collide."""
     try:
-        print()
-        print("=" * 60)
-        print("MOVIE PROCESSING")
-        print("=" * 60)
-        print("Movie:", movie)
-
         data = rg(movie, 360)
         ok = data.stage1()
-
-        with data_lock:
-            if ok and getattr(data, "count", None):
-                current_data = data
-                base_data[:] = [item for item in data.count if item]
-            else:
-                current_data = None
-                base_data.clear()
-
-        print("QUALITIES:", base_data)
-        print("Movie processing completed:", ok)
-        print("=" * 60)
-
+        counts = [item for item in getattr(data, "count", []) if item] if ok else []
+        return (data, counts) if ok and counts else (None, [])
     except Exception as e:
-        print()
-        print("=" * 60)
-        print("MOVIE PROCESSING ERROR")
-        print("=" * 60)
-        print("Movie:", movie)
-        print("Error:", e)
-        traceback.print_exc()
-        print("=" * 60)
-
-        with data_lock:
-            current_data = None
-            base_data.clear()
+        logger.warning("Movie processing error for '%s': %s", movie, e)
+        return None, []
 
 
 # ============================================================
@@ -605,38 +1192,25 @@ def downdload_process(movie):
 
 @app.route("/downdload", methods=["POST", "GET"])
 def download():
-    global current_data
-
     if request.method == "GET":
         return redirect(url_for("home"))
 
-    movie = request.form.get("movie", "").strip()
+    allowed, retry_after = _check_rate_limit("search", _RATE_LIMIT_SEARCH)
+    if not allowed:
+        flash(f"Too many searches. Please wait {retry_after} seconds and try again.")
+        return redirect(url_for("home"))
+
+    movie = _clean_query_text(request.form.get("movie", ""), max_len=120)
 
     if not movie:
         flash("Please enter a movie name to search.")
         return redirect(url_for("home"))
 
-    print()
-    print("=" * 60)
-    print("SEARCH REQUEST")
-    print("=" * 60)
-    print("Movie:", movie)
-
-    with data_lock:
-        current_data = None
-        base_data.clear()
-
-    reset_download_status()
-
     try:
-        downdload_process(movie)
+        data, counts = downdload_process(movie)
     except Exception:
         flash(f'Processing failed for "{movie}". Please try again.')
         return redirect(url_for("home"))
-
-    with data_lock:
-        data = current_data
-        counts = list(base_data)
 
     if data is None or not counts:
         flash(f'Movie "{movie}" was not found or processing failed. Please try another title.')
@@ -644,15 +1218,14 @@ def download():
 
     movie_token = _serialize_stage1(data)
 
-    print("AVAILABLE QUALITIES:", counts)
-    print("=" * 60)
-
     return render_template(
         "index1.html",
         movie=movie,
         counts=counts,
         movie_token=movie_token,
         poster=getattr(data, "poster", None),
+        year=getattr(getattr(data, "dow_pc", None), "year", None),
+        details=getattr(data, "details", {}) or {},
         is_vercel=IS_VERCEL,
     )
 
@@ -663,76 +1236,45 @@ def download():
 
 @app.route("/select_quality", methods=["POST"])
 def select_quality():
-    global current_data
+    allowed, retry_after = _check_rate_limit("search", _RATE_LIMIT_SEARCH)
+    if not allowed:
+        resp = jsonify({
+            "success": False,
+            "error": f"Too many requests. Please wait {retry_after} seconds.",
+        })
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
 
-    movie = request.form.get("movie", "").strip()
-    quality = request.form.get("quality", "").strip()
+    movie = _clean_query_text(request.form.get("movie", ""), max_len=120)
+    quality = _clean_query_text(request.form.get("quality", ""), max_len=80)
     movie_token = request.form.get("movie_token", "").strip()
-
-    print()
-    print("=" * 60)
-    print("QUALITY SELECTION")
-    print("=" * 60)
-    print("Movie:", movie)
-    print("Quality:", quality)
 
     if not movie:
         msg = "Movie name missing. Please search again."
         flash(msg)
-        return jsonify({
-            "success": False,
-            "error": msg,
-            "redirect": url_for("home")
-        }), 400
+        return jsonify({"success": False, "error": msg, "redirect": url_for("home")}), 400
 
     if not quality:
         msg = "Quality missing. Please search again."
         flash(msg)
-        return jsonify({
-            "success": False,
-            "error": msg,
-            "redirect": url_for("home")
-        }), 400
+        return jsonify({"success": False, "error": msg, "redirect": url_for("home")}), 400
 
-    # Try warm instance cache first; fall back to stateless signed token (essential for Vercel)
-    with data_lock:
-        data = current_data
-
-    if data is None or getattr(data, "movie_name", "").strip().lower() != movie.lower():
-        data = _restore_stage1(movie_token)
-
+    data = _restore_stage1(movie_token) if movie_token else None
     if data is None:
         msg = "Movie session expired. Please search again."
         flash(msg)
-        return jsonify({
-            "success": False,
-            "error": msg,
-            "redirect": url_for("home")
-        }), 404
+        return jsonify({"success": False, "error": msg, "redirect": url_for("home")}), 404
 
-    reset_download_status()
+    available_qualities = [str(item).strip() for item in getattr(data, "count", []) if str(item).strip()]
 
     try:
         data.quality = quality
-        print("Selected quality:", data.quality)
         ok = data.continue_process()
-        print("Continue process completed:", ok)
     except Exception as e:
-        print()
-        print("=" * 60)
-        print("CONTINUE PROCESS ERROR")
-        print("=" * 60)
-        print("Error:", e)
-        traceback.print_exc()
-        print("=" * 60)
-
-        msg = f"Processing failed: {e}"
+        logger.warning("continue_process failed for '%s': %s", movie, e)
+        msg = "Processing failed while resolving download link. Please try again."
         flash(msg)
-        return jsonify({
-            "success": False,
-            "error": msg,
-            "redirect": url_for("home")
-        }), 500
+        return jsonify({"success": False, "error": msg, "redirect": url_for("home")}), 500
 
     poster = getattr(data, "poster", None)
     bg_poster = getattr(data, "bg_poster", None)
@@ -740,24 +1282,15 @@ def select_quality():
     final_link = getattr(data, "f_link", None)
     movie_title = details.get("Movie") or getattr(data, "movie_name", movie)
 
-    print("--------------------------------")
-    print("Final Link:", final_link)
-    print("Poster:", poster)
-    print("Background:", bg_poster)
-    print("Details:", details)
-    print("--------------------------------")
-
     if not ok or not final_link:
         msg = "Final download link could not be resolved for this movie."
         flash(msg)
-        return jsonify({
-            "success": False,
-            "error": msg,
-            "redirect": url_for("home")
-        }), 500
+        return jsonify({"success": False, "error": msg, "redirect": url_for("home")}), 500
 
-    with data_lock:
-        current_data = data
+    safe_ok, safe_reason = validate_safe_url(str(final_link), resolve_dns=False)
+    if not safe_ok:
+        msg = f"Resolved download link failed security validation: {safe_reason}"
+        return jsonify({"success": False, "error": msg, "redirect": url_for("home")}), 400
 
     details_token = _serialize_details(
         movie=movie_title,
@@ -766,17 +1299,19 @@ def select_quality():
         bg_poster=bg_poster,
         details=details,
         final_link=final_link,
+        qualities=available_qualities,
     )
 
     return jsonify({
         "success": True,
         "movie": movie_title,
         "quality": quality,
+        "qualities": available_qualities,
         "poster": poster,
         "bg_poster": bg_poster,
         "details": details,
         "link": final_link,
-        "next": url_for("movie_details", t=details_token)
+        "next": url_for("movie_details", t=details_token),
     })
 
 
@@ -787,42 +1322,23 @@ def select_quality():
 @app.route("/movie_details")
 def movie_details():
     token = request.args.get("t", "").strip()
-    token_data = _decode_state(token) if token else None
+    token_data = _decode_state(token, expected_kind="details") if token else None
 
-    details_token = ""
-    if token_data and token_data.get("l"):
-        details_token = token
-        movie_title = token_data.get("m") or "Movie"
-        poster = token_data.get("p")
-        bg_poster = token_data.get("b")
-        details = token_data.get("d") or {}
-        quality = token_data.get("q") or ""
-        final_link = token_data.get("l")
-    else:
-        with data_lock:
-            data = current_data
+    if not token_data or not token_data.get("l"):
+        flash("Movie not found or session expired. Please search again.")
+        return redirect(url_for("home"))
 
-        if data is None or not getattr(data, "f_link", None):
-            flash("Movie not found or session expired. Please search again.")
-            return redirect(url_for("home"))
+    details_token = token
+    movie_title = token_data.get("m") or "Movie"
+    poster = token_data.get("p")
+    bg_poster = token_data.get("b")
+    details = token_data.get("d") or {}
+    quality = token_data.get("q") or ""
+    final_link = token_data.get("l")
 
-        poster = getattr(data, "poster", None)
-        bg_poster = getattr(data, "bg_poster", None)
-        details = getattr(data, "details", {}) or {}
-        quality = getattr(data, "quality", "")
-        final_link = getattr(data, "f_link", None)
-        movie_title = details.get("Movie") or getattr(data, "movie_name", "Movie")
-        details_token = _serialize_details(
-            movie=movie_title,
-            quality=quality,
-            poster=poster,
-            bg_poster=bg_poster,
-            details=details,
-            final_link=final_link,
-        )
-
-    with download_lock:
-        status_snapshot = download_status.copy()
+    owner_id = _get_owner_id()
+    movie_key = _movie_job_key(movie_title, quality)
+    status_snapshot = _get_owner_latest_status(owner_id, movie_key=movie_key)
 
     return render_template(
         "movie_details.html",
@@ -842,33 +1358,30 @@ def movie_details():
 # RUN DOWNLOAD (Localhost / dedicated server only)
 # ============================================================
 
-def run_download(target_data=None):
+def run_download(job_id: str, target_data):
+    with _jobs_registry_lock:
+        job = _download_jobs.get(job_id)
+    if not job:
+        return
+
+    job_status = job["status"]
+    job_lock = job["lock"]
+    cancel_event = job["cancel_event"]
+    owner_id = job["owner_id"]
+
     try:
-        print()
-        print("=" * 60)
-        print("DOWNLOAD STARTED")
-        print("=" * 60)
+        if target_data is None:
+            raise ValueError("Movie data not found")
 
-        data = target_data
-        if data is None:
-            with data_lock:
-                data = current_data
-
-        if data is None:
-            raise Exception("Movie data not found")
-
-        final_link = getattr(data, "f_link", None)
+        final_link = getattr(target_data, "f_link", None)
         if not final_link:
-            raise Exception("Final download link not found")
+            raise ValueError("Final download link not found")
 
-        print("Final link:", final_link)
-
-        downloader = MovieDownloader(data)
-        downloader.download(download_status, download_lock)
-
-        with download_lock:
-            if download_status.get("cancel_requested") or download_status.get("cancelled"):
-                download_status.update({
+        with job_lock:
+            early_cancel = cancel_event.is_set() or job_status.get("cancel_requested", False)
+            if early_cancel:
+                cancel_event.set()
+                job_status.update({
                     "status": "cancelled",
                     "running": False,
                     "completed": False,
@@ -876,14 +1389,54 @@ def run_download(target_data=None):
                     "cancel_requested": False,
                     "error": None,
                     "message": "Download cancelled",
-                    "eta": "00:00"
+                    "eta": "00:00",
                 })
-                print("DOWNLOAD CANCELLED")
+                job["finished_at"] = time.time()
                 return
 
-            if download_status.get("status") != "error":
-                download_status.update({
-                    "status": "completed",
+        downloader = MovieDownloader(target_data, owner_id=owner_id, job_id=job_id)
+        with job_lock:
+            if cancel_event.is_set() or job_status.get("cancel_requested", False):
+                cancel_event.set()
+                job_status.update({
+                    "status": "cancelled",
+                    "running": False,
+                    "completed": False,
+                    "cancelled": True,
+                    "cancel_requested": False,
+                    "error": None,
+                    "message": "Download cancelled",
+                    "eta": "00:00",
+                })
+                job["finished_at"] = time.time()
+                return
+            job["downloader"] = downloader
+
+        try:
+            downloader.download(job_status, job_lock, cancel_event=cancel_event)
+        except TypeError:
+            downloader.download(job_status, job_lock)
+
+        with job_lock:
+            if cancel_event.is_set() or job_status.get("cancel_requested") or job_status.get("cancelled"):
+                job_status.update({
+                    "status": "cancelled",
+                    "running": False,
+                    "completed": False,
+                    "cancelled": True,
+                    "cancel_requested": False,
+                    "error": None,
+                    "message": "Download cancelled",
+                    "eta": "00:00",
+                })
+                job["finished_at"] = time.time()
+                return
+
+            finished_iso = datetime.now(timezone.utc).isoformat()
+            expires_iso = datetime.fromtimestamp(time.time() + _JOB_RETENTION_SECONDS, tz=timezone.utc).isoformat()
+            current_state = job_status.get("status")
+            if current_state == "completed":
+                job_status.update({
                     "running": False,
                     "completed": True,
                     "cancelled": False,
@@ -891,47 +1444,143 @@ def run_download(target_data=None):
                     "error": None,
                     "percentage": 100,
                     "eta": "00:00",
-                    "message": "Download completed"
+                    "completed_at": finished_iso,
+                    "expires_at": expires_iso,
+                    "message": job_status.get("message") or "Download completed",
                 })
-
-        print()
-        print("=" * 60)
-        print("DOWNLOAD COMPLETED")
-        print("=" * 60)
+            elif current_state not in ("error", "cancelled"):
+                job_status.update({
+                    "status": "error",
+                    "running": False,
+                    "completed": False,
+                    "cancelled": False,
+                    "error": "Download did not complete.",
+                    "completed_at": finished_iso,
+                    "expires_at": expires_iso,
+                    "message": "Download did not complete.",
+                })
+            else:
+                job_status.setdefault("completed_at", finished_iso)
+                job_status.setdefault("expires_at", expires_iso)
+            job["finished_at"] = time.time()
 
     except Exception as e:
-        print()
-        print("=" * 60)
-        print("DOWNLOAD ERROR")
-        print("=" * 60)
-        print("Error:", e)
-        traceback.print_exc()
-        print("=" * 60)
-
-        with download_lock:
-            download_status["running"] = False
-            if download_status.get("cancel_requested"):
-                download_status.update({
+        logger.warning("Download job %s failed: %s", job_id, e)
+        public_err = "Download failed due to a network or server error."
+        if isinstance(e, ValueError):
+            # ValueError messages in MovieDownloader are safe user-facing messages
+            public_err = str(e)
+        elif isinstance(e, requests.exceptions.Timeout):
+            public_err = "Connection to media server timed out."
+        elif isinstance(e, requests.exceptions.ConnectionError):
+            public_err = "Could not connect to media server."
+        elif isinstance(e, requests.exceptions.HTTPError):
+            public_err = "Media server rejected the download request."
+        with job_lock:
+            job_status["running"] = False
+            if cancel_event.is_set() or job_status.get("cancel_requested"):
+                job_status.update({
                     "status": "cancelled",
                     "completed": False,
                     "cancelled": True,
                     "cancel_requested": False,
                     "error": None,
                     "message": "Download cancelled",
-                    "eta": "00:00"
+                    "eta": "00:00",
                 })
             else:
-                download_status.update({
+                job_status.update({
                     "status": "error",
                     "completed": False,
                     "cancelled": False,
-                    "error": str(e),
-                    "message": f"Download failed: {e}"
+                    "error": public_err,
+                    "message": public_err,
                 })
+            job["finished_at"] = time.time()
+    finally:
+        with job_lock:
+            job["downloader"] = None
+        _persist_job_snapshot(job)
+
+
+def _launch_download_job(owner_id: str, details_token: str, token_data: dict):
+    """Create and launch an isolated download job from a verified details token."""
+    movie_name = token_data.get("m") or "movie"
+    quality = token_data.get("q") or ""
+    final_link = token_data.get("l")
+    poster = token_data.get("p") or ""
+    qualities = token_data.get("qs") or ([quality] if quality else [])
+
+    safe_ok, safe_reason = validate_safe_url(str(final_link), resolve_dns=False)
+    if not safe_ok:
+        return None, 400, f"Download URL blocked: {safe_reason}"
+
+    restored = rg(movie_name, quality)
+    restored.details = token_data.get("d") or {}
+    restored.f_link = final_link
+    restored.poster = poster or None
+    restored.bg_poster = token_data.get("b")
+
+    job_id = uuid.uuid4().hex
+    cancel_event = Event()
+    job_lock = Lock()
+    job_status = _default_download_status(job_id=job_id)
+    job_status.update({
+        "status": "starting",
+        "display_status": "Processing",
+        "running": True,
+        "movie_name": getattr(restored, "movie_name", movie_name),
+        "quality": getattr(restored, "quality", quality),
+        "poster": poster,
+        "details_url": url_for("movie_details", t=details_token),
+        "mode": "Initializing...",
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "completed_at": "",
+        "expires_at": "",
+        "message": "Starting turbo download...",
+    })
+
+    with _jobs_registry_lock:
+        _prune_finished_jobs_locked()
+        # Prevent duplicate active jobs for the same user + movie + quality
+        movie_key = _movie_job_key(movie_name, quality)
+        for existing_id, existing_job in _download_jobs.items():
+            if existing_job["owner_id"] == owner_id and existing_job.get("movie_key") == movie_key:
+                with existing_job["lock"]:
+                    if existing_job["status"].get("running"):
+                        return existing_id, 200, None
+
+        if _count_active_jobs_locked() >= _MAX_CONCURRENT_DOWNLOADS:
+            return None, 429, "Server download capacity reached. Please try again shortly."
+
+        _download_jobs[job_id] = job_entry = {
+            "id": job_id,
+            "owner_id": owner_id,
+            "lock": job_lock,
+            "status": job_status,
+            "cancel_event": cancel_event,
+            "downloader": None,
+            "details_token": details_token,
+            "movie_key": movie_key,
+            "qualities": qualities,
+            "created_at": time.time(),
+            "finished_at": None,
+        }
+
+    _persist_job_snapshot(job_entry)
+
+    thread = Thread(
+        target=run_download,
+        args=(job_id, restored),
+        name=f"infojoy-dl-{job_id[:8]}",
+        daemon=True,
+    )
+    thread.start()
+    return job_id, 200, None
 
 
 # ============================================================
-# START DOWNLOAD
+# START / RETRY / CANCEL DOWNLOAD
 # ============================================================
 
 @app.route("/start_download", methods=["POST"])
@@ -940,98 +1589,138 @@ def start_download():
         return jsonify({
             "success": False,
             "vercel_mode": True,
-            "error": "Cloud/mobile mode uses Direct Download to save straight to your device."
+            "error": "Cloud/mobile mode uses Direct Download to save straight to your device.",
         }), 200
+
+    allowed, retry_after = _check_rate_limit("download", _RATE_LIMIT_DOWNLOAD)
+    if not allowed:
+        resp = jsonify({
+            "success": False,
+            "error": f"Too many download requests. Please wait {retry_after} seconds.",
+        })
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
 
     payload = request.get_json(silent=True) or request.form or {}
     details_token = str(payload.get("details_token") or "").strip()
 
-    with data_lock:
-        data = current_data
-
-    if (data is None or not getattr(data, "f_link", None)) and details_token:
-        token_data = _decode_state(details_token)
-        if token_data and token_data.get("l"):
-            restored = rg(token_data.get("m") or "movie", token_data.get("q") or "")
-            restored.details = token_data.get("d") or {}
-            restored.f_link = token_data.get("l")
-            restored.poster = token_data.get("p")
-            restored.bg_poster = token_data.get("b")
-            data = restored
-
-    if data is None:
+    token_data = _decode_state(details_token, expected_kind="details") if details_token else None
+    if not token_data or not token_data.get("l"):
         return jsonify({
             "success": False,
-            "error": "Movie data not found. Please search again."
+            "error": "Movie data not found. Please search again.",
         }), 404
 
-    final_link = getattr(data, "f_link", None)
-    if not final_link:
-        return jsonify({
-            "success": False,
-            "error": "Final download link not found"
-        }), 400
-
-    with download_lock:
-        if download_status["running"]:
-            return jsonify({
-                "success": False,
-                "error": "Download already running"
-            }), 409
-
-        download_status.update(_default_download_status())
-        download_status.update({
-            "status": "starting",
-            "running": True,
-            "movie_name": getattr(data, "movie_name", ""),
-            "quality": getattr(data, "quality", ""),
-            "mode": "Initializing...",
-            "message": "Starting turbo download..."
-        })
-
-    print()
-    print("=" * 60)
-    print("START DOWNLOAD REQUEST")
-    print("=" * 60)
-
-    thread = Thread(
-        target=run_download,
-        args=(data,),
-        daemon=True
-    )
-    thread.start()
+    owner_id = _get_owner_id()
+    job_id, code, err = _launch_download_job(owner_id, details_token, token_data)
+    if err:
+        return jsonify({"success": False, "error": err}), code
 
     return jsonify({
         "success": True,
-        "message": "Download started"
+        "job_id": job_id,
+        "message": "Download started",
     })
 
 
-# ============================================================
-# CANCEL DOWNLOAD
-# ============================================================
+@app.route("/retry_download", methods=["POST"])
+def retry_download():
+    if IS_VERCEL:
+        return jsonify({
+            "success": False,
+            "vercel_mode": True,
+            "error": "Cloud/mobile mode uses client-side streaming.",
+        }), 200
 
-@app.route("/cancel_download", methods=["POST"])
-def cancel_download():
-    with download_lock:
-        if not download_status["running"]:
-            return jsonify({
-                "success": False,
-                "error": "No download is running"
-            }), 400
+    allowed, retry_after = _check_rate_limit("download", _RATE_LIMIT_DOWNLOAD)
+    if not allowed:
+        resp = jsonify({
+            "success": False,
+            "error": f"Too many retry requests. Please wait {retry_after} seconds.",
+        })
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
 
-        download_status["cancel_requested"] = True
-        download_status["status"] = "cancelling"
-        download_status["message"] = "Cancelling download..."
+    owner_id = _get_owner_id()
+    payload = request.get_json(silent=True) or request.form or {}
+    job_id = str(payload.get("job_id") or request.args.get("job_id") or "").strip()
 
-    print()
-    print("=" * 60)
-    print("CANCEL REQUESTED")
-    print("=" * 60)
+    job, code, err = _get_job_for_owner(job_id, owner_id)
+    if err:
+        return jsonify({"success": False, "error": err}), code
+
+    with job["lock"]:
+        if job["status"].get("running"):
+            return jsonify({"success": False, "error": "Download is already running."}), 409
+        details_token = job.get("details_token") or ""
+
+    token_data = _decode_state(details_token, expected_kind="details") if details_token else None
+    if not token_data or not token_data.get("l"):
+        return jsonify({"success": False, "error": "Movie session expired. Please search again."}), 410
+
+    new_job_id, launch_code, launch_err = _launch_download_job(owner_id, details_token, token_data)
+    if launch_err:
+        return jsonify({"success": False, "error": launch_err}), launch_code
 
     return jsonify({
         "success": True,
-        "message": "Cancel requested"
+        "job_id": new_job_id,
+        "message": "Download restarted",
+    })
+
+
+@app.route("/cancel_download", methods=["POST"])
+def cancel_download():
+    owner_id = _get_owner_id()
+    payload = request.get_json(silent=True) or request.form or {}
+    requested_job_id = str(payload.get("job_id") or request.args.get("job_id") or "").strip()
+
+    job = None
+    if requested_job_id:
+        job, code, err = _get_job_for_owner(requested_job_id, owner_id)
+        if err:
+            return jsonify({"success": False, "error": err}), code
+    else:
+        with _jobs_registry_lock:
+            _prune_finished_jobs_locked()
+            owned_candidates = [j for j in _download_jobs.values() if j["owner_id"] == owner_id]
+        owned_candidates.sort(key=lambda j: j["created_at"], reverse=True)
+        for candidate in owned_candidates:
+            with candidate["lock"]:
+                if candidate["status"].get("running"):
+                    job = candidate
+                    break
+
+    if not job:
+        return jsonify({"success": False, "error": "No download is running"}), 400
+
+    downloader_ref = None
+    with job["lock"]:
+        if not job["status"].get("running"):
+            return jsonify({"success": False, "error": "No download is running"}), 400
+        job["status"]["cancel_requested"] = True
+        job["status"]["status"] = "cancelling"
+        job["status"]["message"] = "Cancelling download..."
+        job["cancel_event"].set()
+        downloader_ref = job.get("downloader")
+        job_id = job["id"]
+
+    try:
+        _JOB_STORE.request_cancel(job_id)
+    except Exception as exc:
+        logger.debug("Cancel flag persistence skipped for %s: %s", job_id, exc)
+    _persist_job_snapshot(job)
+
+    if downloader_ref is not None:
+        try:
+            downloader_ref.cancel()
+        except Exception:
+            pass
+
+    return jsonify({
+        "success": True,
+        "job_id": job_id,
+        "message": "Cancel requested",
     })
 
 
@@ -1041,20 +1730,100 @@ def cancel_download():
 
 @app.route("/download_status")
 def get_download_status():
-    with download_lock:
-        status = download_status.copy()
-    return jsonify(status)
+    owner_id = _get_owner_id()
+    job_id = request.args.get("job_id", "").strip()
+    if job_id:
+        status_copy, code, err = _get_job_status_for_owner(job_id, owner_id)
+        if not err:
+            return jsonify(status_copy)
+        # Fallback to shared JobStore when job is missing from local memory (multi-instance / post-restart)
+        if code == 404:
+            stored = _JOB_STORE.get_snapshot(job_id)
+            if stored:
+                if stored.get("_owner_id") and stored.get("_owner_id") != owner_id:
+                    return jsonify({"success": False, "error": "You do not have access to this download job."}), 403
+                stored.pop("_owner_id", None)
+                return jsonify(stored)
+            return jsonify({
+                "success": False,
+                "status": "expired",
+                "display_status": "Expired",
+                "error": "Download job not found or expired.",
+            }), 404
+        return jsonify({"success": False, "error": err}), code
+    return jsonify(_get_owner_latest_status(owner_id))
 
 
 @app.route("/status")
 def status():
-    with download_lock:
-        current_status = download_status.copy()
-    with data_lock:
-        qualities = list(base_data)
+    owner_id = _get_owner_id()
+    job_id = request.args.get("job_id", "").strip()
+    movie_token = request.args.get("movie_token", "").strip()
+    details_token = request.args.get("details_token", "").strip()
+
+    job = None
+    if job_id:
+        job, code, err = _get_job_for_owner(job_id, owner_id)
+        if err:
+            if code == 404:
+                stored = _JOB_STORE.get_snapshot(job_id)
+                if stored:
+                    if stored.get("_owner_id") and stored.get("_owner_id") != owner_id:
+                        return jsonify({"success": False, "error": "You do not have access to this download job."}), 403
+                    current_status = dict(stored)
+                    current_status.pop("_owner_id", None)
+                else:
+                    return jsonify({
+                        "success": False,
+                        "status": "expired",
+                        "display_status": "Expired",
+                        "error": "Download job not found or expired.",
+                    }), 404
+            else:
+                return jsonify({"success": False, "error": err}), code
+        else:
+            current_status = _snapshot_job_status(job)
+    else:
+        current_status = _get_owner_latest_status(owner_id)
+        resolved_jid = current_status.get("job_id")
+        if resolved_jid:
+            with _jobs_registry_lock:
+                job = _download_jobs.get(resolved_jid)
+
+    qualities = []
+    if movie_token:
+        payload = _decode_state(movie_token, expected_kind="stage1")
+        if payload and isinstance(payload.get("q"), list):
+            qualities = [
+                str(item.get("t")).strip()
+                for item in payload["q"]
+                if isinstance(item, dict) and str(item.get("t") or "").strip()
+            ]
+    elif details_token:
+        payload = _decode_state(details_token, expected_kind="details")
+        if payload:
+            if isinstance(payload.get("qs"), list) and payload["qs"]:
+                qualities = [str(x).strip() for x in payload["qs"] if str(x).strip()]
+            elif payload.get("q"):
+                qualities = [str(payload["q"]).strip()]
+
+    if not qualities and job is not None:
+        stored_qs = job.get("qualities") or []
+        if stored_qs:
+            qualities = [str(x).strip() for x in stored_qs if str(x).strip()]
+
+    if not qualities and current_status.get("quality"):
+        qualities = [str(current_status["quality"]).strip()]
+
+    owner_jobs = _get_owner_jobs(owner_id, limit=15)
+    owner_active = sum(1 for j in owner_jobs if j.get("running"))
+
     return jsonify({
         "qualities": qualities,
+        "quality": current_status.get("quality", ""),
         "download": current_status,
+        "jobs": owner_jobs,
+        "active_jobs": owner_active,
         "environment": "vercel" if IS_VERCEL else "local",
     })
 
@@ -1063,71 +1832,135 @@ def status():
 # DOWNLOADS MANAGER & FILE SERVING
 # ============================================================
 
+@app.route("/api/download_jobs")
+def api_download_jobs():
+    """Return owner's download jobs, stored files, and storage health for live UI refresh."""
+    owner_id = _get_owner_id()
+    folder, files = _list_downloaded_files()
+    owner_jobs = _get_owner_jobs(owner_id, limit=30)
+    return jsonify({
+        "success": True,
+        "jobs": owner_jobs,
+        "files": files,
+        "folder": folder,
+        "storage": _STORAGE.health(),
+        "environment": "vercel" if IS_VERCEL else "local",
+    })
+
+
 @app.route("/downloads")
 def downloads_page():
     folder, files = _list_downloaded_files()
-    with download_lock:
-        active_status = download_status.copy()
+    owner_id = _get_owner_id()
+    owner_jobs = _get_owner_jobs(owner_id, limit=30)
+    active_status = next((j for j in owner_jobs if j.get("running")), None) or (
+        owner_jobs[0] if owner_jobs else _default_download_status()
+    )
     return render_template(
         "downloads.html",
         files=files,
         folder=folder,
+        storage_info=_STORAGE.health(),
         active_status=active_status,
+        jobs=owner_jobs,
         is_vercel=IS_VERCEL,
     )
 
 
 @app.route("/download_file/<path:filename>")
 def download_file(filename):
-    folder = get_download_folder()
-    safe_name = os.path.basename(filename)
-    if not safe_name or safe_name != filename or safe_name.endswith(".part"):
+    wants_json = request.args.get("format") == "json" or _wants_json_error()
+    ok, safe_name = is_safe_filename(filename)
+    if not ok:
+        if wants_json:
+            return jsonify({"success": False, "error": "Invalid filename."}), 400
         abort(400)
 
-    full_path = os.path.abspath(os.path.join(folder, safe_name))
-    if not full_path.startswith(os.path.abspath(folder) + os.sep) or not os.path.isfile(full_path):
-        abort(404)
+    if _STORAGE.backend_name == "ephemeral":
+        if wants_json:
+            return jsonify({
+                "success": False,
+                "error": "Persistent cloud storage is not configured on this deployment.",
+                "file_available": False,
+            }), 503
+        return render_template(
+            "error.html",
+            code=503,
+            title="Cloud Storage Not Configured",
+            message="Files are delivered directly through your browser on Vercel because persistent server storage is not configured.",
+            is_vercel=IS_VERCEL,
+        ), 503
+
+    if _STORAGE.backend_name == "s3":
+        signed_url = _STORAGE.get_download_url(safe_name)
+        if not signed_url:
+            if wants_json:
+                return jsonify({"success": False, "error": "File is unavailable or expired.", "file_available": False}), 404
+            abort(404)
+        return redirect(signed_url, code=302)
+
+    full_path = _STORAGE.resolve_local_path(safe_name)
+    if not full_path or not os.path.isfile(full_path):
+        if wants_json:
+            return jsonify({
+                "success": False,
+                "error": "File not found or has expired from storage.",
+                "file_available": False,
+            }), 404
+        return render_template(
+            "error.html",
+            code=404,
+            title="File Unavailable",
+            message="This downloaded file is no longer available or has been deleted. Please search again to re-download it.",
+            is_vercel=IS_VERCEL,
+        ), 404
 
     return send_from_directory(
-        folder,
+        os.path.dirname(full_path),
         safe_name,
-        as_attachment=True
+        as_attachment=True,
+        download_name=safe_name,
     )
 
 
 @app.route("/delete_file", methods=["POST"])
 def delete_file():
-    payload = request.get_json(silent=True) or request.form
+    payload = request.get_json(silent=True) or request.form or {}
     filename = (payload.get("filename") or "").strip()
-    safe_name = os.path.basename(filename)
-
-    if not safe_name or safe_name != filename or safe_name.endswith(".part"):
-        return jsonify({"success": False, "error": "Invalid filename"}), 400
-
-    folder = get_download_folder()
-    full_path = os.path.abspath(os.path.join(folder, safe_name))
-
-    if not full_path.startswith(os.path.abspath(folder) + os.sep):
-        return jsonify({"success": False, "error": "Invalid file path"}), 400
-
-    if not os.path.isfile(full_path):
-        return jsonify({"success": False, "error": "File not found"}), 404
-
-    try:
-        os.remove(full_path)
-        return jsonify({"success": True})
-    except OSError as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+    ok, code, msg = _STORAGE.delete(filename)
+    if not ok:
+        return jsonify({"success": False, "error": msg}), code
+    return jsonify({"success": True, "message": msg})
 
 
 # ============================================================
-# LOCAL DEVELOPMENT
+# LOCAL / PRODUCTION ENTRY POINT
 # ============================================================
 
 if __name__ == "__main__":
+    port = int(os.getenv("PORT", "5000") or "5000")
+    debug_mode = os.getenv("FLASK_DEBUG", "0") == "1"
+    if not debug_mode:
+        try:
+            from waitress import serve
+            threads = max(16, int(os.getenv("INFOJOY_WAITRESS_THREADS", "64") or "64"))
+            logger.info("Starting INFOJOY with Waitress on http://0.0.0.0:%d (threads=%d)", port, threads)
+            serve(
+                app,
+                host="0.0.0.0",
+                port=port,
+                threads=threads,
+                connection_limit=256,
+                backlog=256,
+                channel_timeout=60,
+            )
+            raise SystemExit(0)
+        except ImportError:
+            pass
+
     app.run(
         host="0.0.0.0",
-        port=5000,
-        debug=True,
+        port=port,
+        debug=debug_mode,
         threaded=True,
     )

@@ -4,9 +4,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#06070c">
-    <title>INFOJOY — My Downloads</title>
-    <meta name="description" content="Manage your INFOJOY movie downloads and active transfers.">
+    <meta name="theme-color" content="#0d0d0d">
+    <title>INFOJOY — Download Dashboard</title>
+    <meta name="description" content="Manage your INFOJOY movie downloads, active transfers, and completed library.">
     <meta name="robots" content="noindex, nofollow">
     <link rel="canonical" href="{{ site_url }}/downloads">
 
@@ -15,79 +15,271 @@
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/downloads.css') }}?v=50">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=62">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/downloads.css') }}?v=62">
 </head>
 
 <body>
     <div class="ambient ambient-purple" aria-hidden="true"></div>
     <div class="ambient ambient-cyan" aria-hidden="true"></div>
 
-    <header class="navbar">
-        <a href="/" class="logo">
-            <span class="logo-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <polygon points="6 4 20 12 6 20 6 4"></polygon>
-                </svg>
-            </span>
-            <span>INFO<span class="gradient-text">JOY</span></span>
-        </a>
-
-        <a href="/" class="back-btn">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m12 19-7-7 7-7"></path>
-                <path d="M19 12H5"></path>
-            </svg>
-            <span>Back to Home</span>
-        </a>
-    </header>
+    {% set active_page = 'downloads' %}
+    {% include "_header.html" %}
 
     <main class="downloads-page">
         <div class="page-header">
             <div>
                 <span class="section-label">LIBRARY &amp; TRANSFERS</span>
-                <h1>My <span class="gradient-text">Downloads</span></h1>
-                {% if is_vercel %}
-                <p class="folder-path">Cloud mode active — movies save directly to your device's Downloads folder.</p>
+                <h1>Download <span class="gradient-text">Dashboard</span></h1>
+                {% if storage_info and storage_info.backend == 'ephemeral' %}
+                <p class="folder-path">Cloud mode — files are delivered via your browser. Persistent server storage is not configured on this deployment.</p>
+                {% elif storage_info and storage_info.backend == 's3' %}
+                <p class="folder-path">Object storage: <code>{{ storage_info.location }}</code></p>
                 {% else %}
                 <p class="folder-path">Saved folder: <code>{{ folder }}</code></p>
                 {% endif %}
             </div>
+
+            <a href="/" class="primary-button">
+                <span>Search New Movie</span>
+            </a>
         </div>
 
-        {% if active_status and active_status.running %}
-        <section class="active-transfer" id="activeTransfer">
-            <div class="transfer-top">
-                <div>
-                    <span class="live-badge">
-                        <span class="pulse-dot"></span>
-                        DOWNLOADING NOW
-                    </span>
-                    <h2 id="activeName">{{ active_status.movie_name or 'Active Download' }}</h2>
-                </div>
-                <strong id="activePercent">{{ "%.2f"|format(active_status.percentage or 0) }}%</strong>
-            </div>
-
-            <div class="progress-track">
-                <div class="progress-bar" id="activeBar" style="width: {{ active_status.percentage or 0 }}%;"></div>
-            </div>
-
-            <div class="transfer-meta">
-                <span id="activeSpeed">{{ "%.2f"|format(active_status.speed or 0) }} MB/s</span>
-                <span id="activeEta">ETA: {{ active_status.eta or '00:00' }}</span>
-                <a href="/movie_details" class="view-transfer-link">Open Progress View →</a>
-            </div>
-        </section>
+        {% if storage_info and not storage_info.persistent %}
+        <div class="storage-notice" role="status">
+            <strong>Ephemeral cloud mode:</strong>
+            <span>{{ storage_info.note or 'Vercel does not provide persistent local storage. Completed files are delivered directly to your browser and are not stored permanently on the server.' }}</span>
+        </div>
         {% endif %}
 
-        <section class="files-card">
-            <div class="files-card-header">
-                <h2>Downloaded Files (<span id="fileCount">{{ files|length }}</span>)</h2>
+        <!-- SUMMARY STATS -->
+        <section class="dl-stats-grid" aria-label="Download summary">
+            <div class="dl-stat-card">
+                <span class="dl-stat-label">Active</span>
+                <strong id="statActive">0</strong>
+            </div>
+            <div class="dl-stat-card">
+                <span class="dl-stat-label">Completed</span>
+                <strong id="statCompleted">0</strong>
+            </div>
+            <div class="dl-stat-card">
+                <span class="dl-stat-label">Failed / Cancelled</span>
+                <strong id="statFailed">0</strong>
+            </div>
+            <div class="dl-stat-card">
+                <span class="dl-stat-label">Saved Files</span>
+                <strong id="statFiles">{{ files|length }}</strong>
+            </div>
+        </section>
+
+        <!-- SEARCH & FILTER TOOLBAR -->
+        <section class="dl-toolbar" aria-label="Filter downloads">
+            <div class="dl-search-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7"></circle>
+                    <path d="m20 20-4-4"></path>
+                </svg>
+                <input type="search" id="dlSearchInput" placeholder="Search downloads or filenames..." autocomplete="off" aria-label="Search downloads">
             </div>
 
-            {% if files %}
-            <div class="files-list" id="filesList">
-                {% for file in files %}
-                <div class="file-row" data-filename="{{ file.name }}">
+            <div class="dl-filter-tabs" role="tablist" aria-label="Filter by status">
+                <button type="button" class="dl-filter-tab active" data-filter="all" role="tab" aria-selected="true">All</button>
+                <button type="button" class="dl-filter-tab" data-filter="active" role="tab" aria-selected="false">Active</button>
+                <button type="button" class="dl-filter-tab" data-filter="completed" role="tab" aria-selected="false">Completed</button>
+                <button type="button" class="dl-filter-tab" data-filter="failed" role="tab" aria-selected="false">Failed</button>
+                <button type="button" class="dl-filter-tab" data-filter="cancelled" role="tab" aria-selected="false">Cancelled</button>
+                <button type="button" class="dl-filter-tab" data-filter="expired" role="tab" aria-selected="false">Expired</button>
+            </div>
+        </section>
+
+        <!-- JOBS SECTION -->
+        <section class="jobs-section" id="jobsSection" {% if not jobs %}style="display:none;"{% endif %}>
+            <div class="jobs-section-header">
+                <h2>Download History &amp; Active Transfers (<span id="jobsCount">{{ jobs|length if jobs else 0 }}</span>)</h2>
+                <button type="button" class="job-btn" id="refreshBtn" onclick="pollJobs(true)">Refresh</button>
+            </div>
+
+            <div class="jobs-grid" id="jobsGrid"></div>
+            <p class="dl-no-match" id="noJobMatches" style="display:none;">No download jobs match your current search or filter.</p>
+        </section>
+
+        <!-- SAVED FILES SECTION -->
+        <section class="files-card">
+            <div class="files-card-header">
+                <h2>Available Files (<span id="fileCount">{{ files|length }}</span>)</h2>
+                <span class="storage-pill {% if storage_info and storage_info.persistent %}is-persistent{% else %}is-ephemeral{% endif %}">
+                    {{ 'Persistent' if storage_info and storage_info.persistent else 'Browser Delivery' }}
+                </span>
+            </div>
+
+            <div class="files-list" id="filesList" {% if not files %}style="display:none;"{% endif %}></div>
+
+            <div class="empty-state" id="emptyState" {% if files %}style="display:none;"{% endif %}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="7 10 12 15 17 10"></polyline>
+                    <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <h3>{% if is_vercel and not (storage_info and storage_info.persistent) %}No server-stored files in cloud mode{% else %}No downloads yet{% endif %}</h3>
+                <p>{% if is_vercel and not (storage_info and storage_info.persistent) %}Movies downloaded in cloud mode are delivered directly to your browser because Vercel does not persist local disk files.{% else %}Search for a movie on the home page and start a download to track and access it here.{% endif %}</p>
+                <a href="/" class="primary-button">Search Movies →</a>
+            </div>
+        </section>
+    </main>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=62" defer></script>
+    <script>
+        const INITIAL_JOBS = {{ jobs | tojson }};
+        const INITIAL_FILES = {{ files | tojson }};
+
+        let allJobs = Array.isArray(INITIAL_JOBS) ? INITIAL_JOBS : [];
+        let allFiles = Array.isArray(INITIAL_FILES) ? INITIAL_FILES : [];
+        let activeFilter = "all";
+        let searchQuery = "";
+        let pollTimer = null;
+        let isPolling = false;
+        const pendingButtons = new Set();
+
+        function escapeHtml(str) {
+            return String(str || "")
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
+        }
+
+        function formatSizeMb(mbVal) {
+            const val = Number(mbVal) || 0;
+            if (val >= 1024) return (val / 1024).toFixed(2) + " GB";
+            return val.toFixed(2) + " MB";
+        }
+
+        function formatTimestamp(iso) {
+            if (!iso) return "";
+            const d = new Date(iso);
+            if (Number.isNaN(d.getTime())) return "";
+            return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        }
+
+        function normalizeCategory(job) {
+            const st = String(job.status || "idle").toLowerCase();
+            if (job.running || st === "starting" || st === "connecting" || st === "downloading" || st === "cancelling" || st === "waiting" || st === "idle") return "active";
+            if (job.completed || st === "completed") return "completed";
+            if (st === "cancelled") return "cancelled";
+            if (st === "expired") return "expired";
+            if (st === "error" || st === "failed") return "failed";
+            return "all";
+        }
+
+        function getDisplayStatus(job) {
+            if (job.display_status) return job.display_status;
+            const st = String(job.status || "idle").toLowerCase();
+            const map = {
+                idle: "Waiting",
+                waiting: "Waiting",
+                starting: "Processing",
+                connecting: "Processing",
+                downloading: "Downloading",
+                cancelling: "Processing",
+                completed: "Completed",
+                error: "Failed",
+                failed: "Failed",
+                cancelled: "Cancelled",
+                expired: "Expired"
+            };
+            return map[st] || "Waiting";
+        }
+
+        function toast(msg) {
+            if (window.InfojoyUI && window.InfojoyUI.showToast) {
+                window.InfojoyUI.showToast(msg);
+            }
+        }
+
+        function updateStats() {
+            const activeCount = allJobs.filter(j => j.running).length;
+            const completedCount = allJobs.filter(j => j.completed || String(j.status).toLowerCase() === "completed").length;
+            const failedCount = allJobs.filter(j => ["error", "failed", "cancelled", "expired"].includes(String(j.status).toLowerCase())).length;
+            document.getElementById("statActive").textContent = String(activeCount);
+            document.getElementById("statCompleted").textContent = String(completedCount);
+            document.getElementById("statFailed").textContent = String(failedCount);
+            document.getElementById("statFiles").textContent = String(allFiles.length);
+        }
+
+        function matchesSearch(text) {
+            if (!searchQuery) return true;
+            return String(text || "").toLowerCase().includes(searchQuery);
+        }
+
+        function renderJobCard(job) {
+            const st = String(job.status || "idle").toLowerCase();
+            const cat = normalizeCategory(job);
+            const displayLabel = getDisplayStatus(job);
+            const pct = Math.max(0, Math.min(100, Number(job.percentage) || 0));
+            const cardCls = job.running ? "is-running" : (job.completed ? "is-completed" : (cat === "failed" || cat === "cancelled" || cat === "expired" ? "is-error" : ""));
+            const badgeCls = job.running ? "running" : (job.completed ? "completed" : (cat === "failed" || cat === "cancelled" || cat === "expired" ? "error" : ""));
+
+            const posterHtml = job.poster
+                ? `<img src="${escapeHtml(job.poster)}" alt="${escapeHtml(job.movie_name)} poster" class="job-poster" referrerpolicy="no-referrer" decoding="async" onerror="this.style.display='none';">`
+                : `<div class="job-poster-fallback" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="2" width="20" height="20" rx="2.18"></rect><line x1="7" y1="2" x2="7" y2="22"></line><line x1="17" y1="2" x2="17" y2="22"></line><line x1="2" y1="12" x2="22" y2="12"></line></svg></div>`;
+
+            const dlStr = Number(job.total) > 0
+                ? `${formatSizeMb(job.downloaded)} / ${formatSizeMb(job.total)}`
+                : (Number(job.downloaded) > 0 ? formatSizeMb(job.downloaded) : "Size pending");
+
+            const availPill = job.completed
+                ? (job.file_available
+                    ? `<span class="availability-pill is-available">File Available</span>`
+                    : `<span class="availability-pill is-missing">File Unavailable</span>`)
+                : "";
+
+            const startedText = formatTimestamp(job.started_at);
+            const completedText = formatTimestamp(job.completed_at);
+
+            return `
+                <article class="job-card ${cardCls}" data-job-id="${escapeHtml(job.job_id)}">
+                    <div class="job-top">
+                        ${posterHtml}
+                        <div class="job-title-wrap">
+                            <div class="job-badges">
+                                <span class="job-status-badge ${badgeCls}">${escapeHtml(displayLabel.toUpperCase())}</span>
+                                ${job.quality ? `<span class="job-quality-badge">${escapeHtml(job.quality)}</span>` : ""}
+                                ${availPill}
+                            </div>
+                            <h3>${escapeHtml(job.movie_name || "Movie Download")}</h3>
+                            <p class="job-mode">${escapeHtml(job.mode || job.message || "Ready")}</p>
+                        </div>
+                        <strong class="job-percent">${pct.toFixed(2)}%</strong>
+                    </div>
+                    <div class="progress-track">
+                        <div class="progress-bar ${job.running ? "is-active" : ""}" style="width: ${pct}%;"></div>
+                    </div>
+                    ${job.error ? `<div class="job-error-msg" role="alert">${escapeHtml(job.error)}</div>` : ""}
+                    <div class="job-footer">
+                        <div class="transfer-meta">
+                            <span>${(Number(job.speed) || 0).toFixed(2)} MB/s</span>
+                            <span>${dlStr}</span>
+                            <span>ETA: ${escapeHtml(job.eta || "00:00")}</span>
+                            ${startedText ? `<span>Started: ${escapeHtml(startedText)}</span>` : ""}
+                            ${completedText ? `<span>Finished: ${escapeHtml(completedText)}</span>` : ""}
+                        </div>
+                        <div class="job-actions">
+                            ${job.running ? `<button type="button" class="job-btn cancel" onclick="cancelJob('${escapeHtml(job.job_id)}', this)">Cancel</button>` : ""}
+                            ${!job.running && job.can_retry ? `<button type="button" class="job-btn retry" onclick="retryJob('${escapeHtml(job.job_id)}', this)">Retry</button>` : ""}
+                            ${job.completed && job.file_available && job.file_basename ? `<a href="/download_file/${encodeURIComponent(job.file_basename)}" class="job-btn save">Download</a>` : ""}
+                            ${job.details_url ? `<a href="${escapeHtml(job.details_url)}" class="job-btn">Details</a>` : ""}
+                        </div>
+                    </div>
+                </article>
+            `;
+        }
+
+        function renderFileRow(file) {
+            return `
+                <div class="file-row" data-filename="${escapeHtml(file.name)}">
                     <div class="file-icon" aria-hidden="true">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                             <rect x="2" y="2" width="20" height="20" rx="2.18"></rect>
@@ -96,23 +288,20 @@
                             <line x1="2" y1="12" x2="22" y2="12"></line>
                         </svg>
                     </div>
-
                     <div class="file-meta">
-                        <h3>{{ file.name }}</h3>
-                        <p>{{ file.size_display }} • {{ file.modified }}</p>
+                        <h3>${escapeHtml(file.name)}</h3>
+                        <p>${escapeHtml(file.size_display)} • ${escapeHtml(file.modified || "")}</p>
                     </div>
-
                     <div class="file-actions">
-                        <a href="/download_file/{{ file.name | urlencode }}" class="action-download">
+                        <a href="/download_file/${encodeURIComponent(file.name)}" class="action-download">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                                 <polyline points="7 10 12 15 17 10"></polyline>
                                 <line x1="12" y1="15" x2="12" y2="3"></line>
                             </svg>
-                            <span>Save</span>
+                            <span>Download</span>
                         </a>
-
-                        <button type="button" class="action-delete" onclick="deleteFile('{{ file.name | e }}', this)">
+                        <button type="button" class="action-delete" onclick="deleteFile('${escapeHtml(file.name)}', this)">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <polyline points="3 6 5 6 21 6"></polyline>
                                 <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
@@ -121,25 +310,51 @@
                         </button>
                     </div>
                 </div>
-                {% endfor %}
-            </div>
-            {% endif %}
+            `;
+        }
 
-            <div class="empty-state" id="emptyState" {% if files %}style="display:none;"{% endif %}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                    <polyline points="7 10 12 15 17 10"></polyline>
-                    <line x1="12" y1="15" x2="12" y2="3"></line>
-                </svg>
-                <h3>No downloads yet</h3>
-                <p>Search for a movie on the home page and start a turbo download to see it here.</p>
-                <a href="/" class="primary-btn">Search Movies →</a>
-            </div>
-        </section>
-    </main>
+        function renderAll() {
+            updateStats();
 
-    <script>
+            const jobsSection = document.getElementById("jobsSection");
+            const jobsGrid = document.getElementById("jobsGrid");
+            const jobsCount = document.getElementById("jobsCount");
+            const noJobMatches = document.getElementById("noJobMatches");
+
+            const filteredJobs = allJobs.filter(j => {
+                if (activeFilter !== "all" && normalizeCategory(j) !== activeFilter) return false;
+                return matchesSearch(`${j.movie_name || ""} ${j.quality || ""} ${getDisplayStatus(j)}`);
+            });
+
+            if (allJobs.length > 0) {
+                jobsSection.style.display = "block";
+                jobsCount.textContent = String(filteredJobs.length);
+                jobsGrid.innerHTML = filteredJobs.map(renderJobCard).join("");
+                noJobMatches.style.display = filteredJobs.length === 0 ? "block" : "none";
+            } else {
+                jobsSection.style.display = "none";
+            }
+
+            const filesList = document.getElementById("filesList");
+            const fileCount = document.getElementById("fileCount");
+            const emptyState = document.getElementById("emptyState");
+            const filteredFiles = allFiles.filter(f => matchesSearch(f.name));
+
+            fileCount.textContent = String(filteredFiles.length);
+            if (filteredFiles.length > 0) {
+                filesList.style.display = "flex";
+                filesList.innerHTML = filteredFiles.map(renderFileRow).join("");
+                emptyState.style.display = "none";
+            } else {
+                filesList.style.display = "none";
+                filesList.innerHTML = "";
+                emptyState.style.display = "flex";
+            }
+        }
+
         async function deleteFile(filename, btn) {
+            if (pendingButtons.has("del:" + filename)) return;
+            pendingButtons.add("del:" + filename);
             btn.disabled = true;
             try {
                 const response = await fetch("/delete_file", {
@@ -151,41 +366,134 @@
                 if (!response.ok || !data.success) {
                     throw new Error(data.error || "Delete failed");
                 }
-                const row = btn.closest(".file-row");
-                if (row) row.remove();
-
-                const remaining = document.querySelectorAll(".file-row").length;
-                document.getElementById("fileCount").textContent = remaining;
-                if (remaining === 0) {
-                    document.getElementById("emptyState").style.display = "flex";
-                }
+                allFiles = allFiles.filter(f => f.name !== filename);
+                renderAll();
+                toast("File deleted");
             } catch (error) {
-                alert(error.message);
+                toast(error.message);
                 btn.disabled = false;
+            } finally {
+                pendingButtons.delete("del:" + filename);
             }
         }
 
-        {% if active_status and active_status.running %}
-        async function pollActive() {
+        async function cancelJob(jobId, btn) {
+            if (pendingButtons.has("cancel:" + jobId)) return;
+            pendingButtons.add("cancel:" + jobId);
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = "Cancelling...";
+            }
             try {
-                const res = await fetch("/download_status", { cache: "no-store" });
+                const res = await fetch("/cancel_download", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ job_id: jobId })
+                });
                 const data = await res.json();
-                const pct = Math.max(0, Math.min(100, Number(data.percentage) || 0));
-                document.getElementById("activePercent").textContent = pct.toFixed(2) + "%";
-                document.getElementById("activeBar").style.width = pct + "%";
-                document.getElementById("activeSpeed").textContent = (Number(data.speed) || 0).toFixed(2) + " MB/s";
-                document.getElementById("activeEta").textContent = "ETA: " + (data.eta || "00:00");
-                if (data.running) {
-                    setTimeout(pollActive, 600);
-                } else {
-                    window.location.reload();
+                if (!res.ok || !data.success) {
+                    throw new Error(data.error || "Cancel failed");
                 }
-            } catch (e) {
-                setTimeout(pollActive, 1500);
+                toast("Cancellation requested");
+                await pollJobs(true);
+            } catch (err) {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = "Cancel";
+                }
+                toast(err.message);
+            } finally {
+                pendingButtons.delete("cancel:" + jobId);
             }
         }
-        setTimeout(pollActive, 600);
-        {% endif %}
+
+        async function retryJob(jobId, btn) {
+            if (pendingButtons.has("retry:" + jobId)) return;
+            pendingButtons.add("retry:" + jobId);
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = "Retrying...";
+            }
+            try {
+                const res = await fetch("/retry_download", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ job_id: jobId })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.success) {
+                    throw new Error(data.error || "Retry failed");
+                }
+                toast("Download restarted");
+                await pollJobs(true);
+            } catch (err) {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = "Retry";
+                }
+                toast(err.message);
+            } finally {
+                pendingButtons.delete("retry:" + jobId);
+            }
+        }
+
+        async function pollJobs(immediate) {
+            clearTimeout(pollTimer);
+            if (isPolling && !immediate) return;
+            isPolling = true;
+            try {
+                const res = await fetch("/api/download_jobs", { cache: "no-store" });
+                if (!res.ok) throw new Error("Could not refresh downloads");
+                const data = await res.json();
+                if (Array.isArray(data.jobs)) allJobs = data.jobs;
+                if (Array.isArray(data.files)) allFiles = data.files;
+                renderAll();
+
+                const anyRunning = allJobs.some(j => j.running);
+                if (anyRunning) {
+                    const delay = document.hidden ? 3000 : 1200;
+                    pollTimer = setTimeout(() => pollJobs(false), delay);
+                }
+            } catch (err) {
+                if (allJobs.some(j => j.running)) {
+                    pollTimer = setTimeout(() => pollJobs(false), 3000);
+                }
+            } finally {
+                isPolling = false;
+            }
+        }
+
+        document.querySelectorAll(".dl-filter-tab").forEach(tab => {
+            tab.addEventListener("click", function () {
+                document.querySelectorAll(".dl-filter-tab").forEach(t => {
+                    t.classList.remove("active");
+                    t.setAttribute("aria-selected", "false");
+                });
+                this.classList.add("active");
+                this.setAttribute("aria-selected", "true");
+                activeFilter = this.dataset.filter || "all";
+                renderAll();
+            });
+        });
+
+        const searchInput = document.getElementById("dlSearchInput");
+        if (searchInput) {
+            searchInput.addEventListener("input", function () {
+                searchQuery = this.value.trim().toLowerCase();
+                renderAll();
+            });
+        }
+
+        document.addEventListener("visibilitychange", function () {
+            if (!document.hidden && allJobs.some(j => j.running)) {
+                pollJobs(true);
+            }
+        });
+
+        renderAll();
+        if (allJobs.some(j => j.running)) {
+            pollTimer = setTimeout(() => pollJobs(false), 1200);
+        }
     </script>
 </body>
 </html>

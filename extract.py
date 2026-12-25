@@ -1,12 +1,17 @@
 import json
+import logging
+import os
 import re
 import threading
 import time
+from collections import OrderedDict
 from urllib.parse import quote, urljoin
 
 import requests
 from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
+
+logger = logging.getLogger("infojoy.tmdb")
 
 # Use lxml when available (5-10x faster than stdlib html.parser)
 try:
@@ -32,19 +37,21 @@ _RE_ISO_DUR = re.compile(r"PT(?:(\d+)H)?(?:(\d+)M)?")
 # Thread-local keep-alive sessions so TLS handshakes are reused across searches
 _thread_local = threading.local()
 
-# Bounded in-memory TTL cache for TMDB lookups
+# Bounded in-memory LRU + TTL cache for TMDB lookups
 _CACHE_LOCK = threading.Lock()
-_TMDB_SEARCH_CACHE = {}
-_TMDB_RESULT_CACHE = {}
-_CACHE_TTL = 3600  # 1 hour
-_MAX_CACHE_ENTRIES = 128
+_TMDB_SEARCH_CACHE = OrderedDict()
+_TMDB_RESULT_CACHE = OrderedDict()
+_CACHE_TTL = int(os.getenv("INFOJOY_TMDB_CACHE_TTL", "3600") or "3600")  # 1 hour
+_NEGATIVE_CACHE_TTL = 60  # 1 minute for misses/rate-limits
+_MAX_CACHE_ENTRIES = max(64, int(os.getenv("INFOJOY_CACHE_MAX_ENTRIES", "512") or "512"))
+_MISS = object()
 
 
 def _get_tmdb_session():
     session = getattr(_thread_local, "tmdb_session", None)
     if session is None:
         session = requests.Session()
-        adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8)
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
         session.mount("http://", adapter)
         session.mount("https://", adapter)
         # Keep default python-requests User-Agent so TMDB's browser JS gate (X-Gateway-Pass) is not triggered
@@ -63,20 +70,22 @@ def _cache_get(cache, key):
         entry = cache.get(key)
         if not entry:
             return None
-        ts, value = entry
-        if now - ts > _CACHE_TTL:
+        expires_at, value = entry
+        if now >= expires_at:
             cache.pop(key, None)
             return None
+        cache.move_to_end(key)
         return value
 
 
-def _cache_set(cache, key, value):
-    now = time.time()
+def _cache_set(cache, key, value, ttl=_CACHE_TTL):
+    expires_at = time.time() + ttl
     with _CACHE_LOCK:
-        if len(cache) >= _MAX_CACHE_ENTRIES:
-            oldest_key = min(cache, key=lambda k: cache[k][0])
-            cache.pop(oldest_key, None)
-        cache[key] = (now, value)
+        if key in cache:
+            cache.move_to_end(key)
+        cache[key] = (expires_at, value)
+        while len(cache) > _MAX_CACHE_ENTRIES:
+            cache.popitem(last=False)
 
 
 class ExtractBG:
@@ -124,26 +133,37 @@ class ExtractBG:
         return int(match.group(1)) if match else None
 
     def get_page(self, url):
-        try:
-            response = self.session.get(url, timeout=(3.5, 6.0))
-            if response.status_code == 200:
-                return response.text
+        for attempt in range(2):
+            try:
+                response = self.session.get(url, timeout=(3.5, 6.0))
+                if response.status_code == 200:
+                    return response.text
 
-            # Retry once with curl UA if TMDB gateway challenges
-            if response.status_code == 403:
-                retry = self.session.get(
-                    url,
-                    headers={"User-Agent": "curl/8.7.1", "Accept": "*/*"},
-                    timeout=(3.5, 6.0),
-                )
-                if retry.status_code == 200:
-                    return retry.text
+                # Retry once with curl UA if TMDB gateway challenges
+                if response.status_code == 403:
+                    retry = self.session.get(
+                        url,
+                        headers={"User-Agent": "curl/8.7.1", "Accept": "*/*"},
+                        timeout=(3.5, 6.0),
+                    )
+                    if retry.status_code == 200:
+                        return retry.text
+                    return None
 
-            print("TMDB request failed:", response.status_code)
-            return None
-        except requests.RequestException as error:
-            print("Connection error:", error)
-            return None
+                # Backoff only on transient rate-limit / 5xx errors
+                if response.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                    time.sleep(0.3)
+                    continue
+
+                logger.debug("TMDB request failed: %s", response.status_code)
+                return None
+            except requests.RequestException as error:
+                if attempt == 0:
+                    time.sleep(0.25)
+                    continue
+                logger.debug("TMDB connection error: %s", error)
+                return None
+        return None
 
     def _extract_img_url(self, img):
         if not img:
@@ -244,6 +264,8 @@ class ExtractBG:
         ]
         if self._search_cards:
             _cache_set(_TMDB_SEARCH_CACHE, cache_key, self._search_cards)
+        else:
+            _cache_set(_TMDB_SEARCH_CACHE, cache_key, [], ttl=_NEGATIVE_CACHE_TTL)
         return self._search_cards
 
     def _select_card(self, parsed_cards, year=None):
@@ -295,6 +317,8 @@ class ExtractBG:
 
         result_key = (self.normalize(self.movie_name), str(self.year or ""))
         cached_result = _cache_get(_TMDB_RESULT_CACHE, result_key)
+        if cached_result is _MISS:
+            return False
         if cached_result is not None:
             self.movie_url = cached_result["movie_url"]
             self.poster = cached_result["poster"]
@@ -310,7 +334,7 @@ class ExtractBG:
 
         selected = self._select_card(parsed_cards, self.year)
         if not selected:
-            print("Matching movie not found on TMDB")
+            logger.debug("Matching movie not found on TMDB: %s", self.movie_name)
             return False
 
         self.movie_url = urljoin(self.base_url, selected["href"])
@@ -333,6 +357,8 @@ class ExtractBG:
                 "bg_poster": self.bg_poster,
                 "info": dict(self.info),
             })
+        else:
+            _cache_set(_TMDB_RESULT_CACHE, result_key, _MISS, ttl=_NEGATIVE_CACHE_TTL)
         return ok
 
     def stage_one(self):
@@ -462,9 +488,10 @@ class ExtractBG:
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     extractor = ExtractBG("scene", "2026")
     result = extractor.stage_one()
-    print("\nSuccess:", result)
-    print("Poster:", extractor.get_poster())
-    print("Background:", extractor.get_background())
-    print("Info:", extractor.get_info())
+    logger.info("Success: %s", result)
+    logger.info("Poster: %s", extractor.get_poster())
+    logger.info("Background: %s", extractor.get_background())
+    logger.info("Info: %s", extractor.get_info())

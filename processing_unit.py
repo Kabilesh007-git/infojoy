@@ -1,5 +1,8 @@
+import logging
+import os
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin
 
@@ -9,6 +12,8 @@ from requests.adapters import HTTPAdapter
 
 from dow_process import down
 from extract import ExtractBG
+
+logger = logging.getLogger("infojoy.processor")
 
 # Use lxml when available (5-10x faster than stdlib html.parser)
 try:
@@ -20,12 +25,33 @@ except ImportError:
 _REQUEST_TIMEOUT = (5, 10)
 _thread_local = threading.local()
 
-# Bounded in-memory TTL caches for instant repeat lookups on warm workers
+# Bounded shared thread pool so 100+ concurrent requests never spawn unbounded threads
+_SHARED_POOL_WORKERS = max(8, int(os.getenv("INFOJOY_TMDB_WORKERS", "24") or "24"))
+_SHARED_EXECUTOR = ThreadPoolExecutor(
+    max_workers=_SHARED_POOL_WORKERS,
+    thread_name_prefix="infojoy-io",
+)
+
+# Bounded in-memory LRU + TTL caches for instant repeat lookups on warm workers
 _CACHE_LOCK = threading.Lock()
-_STAGE1_CACHE = {}
-_STAGE3_CACHE = {}
-_CACHE_TTL = 600  # 10 minutes
-_MAX_CACHE_ENTRIES = 128
+_STAGE1_CACHE = OrderedDict()
+_STAGE3_CACHE = OrderedDict()
+_CACHE_STATS = {
+    "stage1_hits": 0,
+    "stage1_misses": 0,
+    "stage3_hits": 0,
+    "stage3_misses": 0,
+    "singleflight_deduped": 0,
+    "upstream_requests": 0,
+}
+_CACHE_TTL = int(os.getenv("INFOJOY_CACHE_TTL", "600") or "600")  # 10 minutes
+_NEGATIVE_CACHE_TTL = 60  # 1 minute for missing movies
+_MAX_CACHE_ENTRIES = max(64, int(os.getenv("INFOJOY_CACHE_MAX_ENTRIES", "512") or "512"))
+_MISS = object()
+
+# Singleflight coordinator to coalesce identical concurrent upstream lookups
+_INFLIGHT_LOCK = threading.Lock()
+_INFLIGHT_EVENTS = {}
 
 
 def _make_soup(html):
@@ -36,7 +62,7 @@ def _get_session():
     session = getattr(_thread_local, "scraper_session", None)
     if session is None:
         session = requests.Session()
-        adapter = HTTPAdapter(pool_connections=12, pool_maxsize=12)
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
         session.mount("http://", adapter)
         session.mount("https://", adapter)
         session.headers.update({
@@ -59,20 +85,99 @@ def _cache_get(cache, key):
         entry = cache.get(key)
         if not entry:
             return None
-        ts, value = entry
-        if now - ts > _CACHE_TTL:
+        expires_at, value = entry
+        if now >= expires_at:
             cache.pop(key, None)
             return None
+        cache.move_to_end(key)
         return value
 
 
-def _cache_set(cache, key, value):
-    now = time.time()
+def _cache_set(cache, key, value, ttl=_CACHE_TTL):
+    expires_at = time.time() + ttl
     with _CACHE_LOCK:
-        if len(cache) >= _MAX_CACHE_ENTRIES:
-            oldest_key = min(cache, key=lambda k: cache[k][0])
-            cache.pop(oldest_key, None)
-        cache[key] = (now, value)
+        if key in cache:
+            cache.move_to_end(key)
+        cache[key] = (expires_at, value)
+        while len(cache) > _MAX_CACHE_ENTRIES:
+            cache.popitem(last=False)
+
+
+def _record_stat(name, delta=1):
+    with _CACHE_LOCK:
+        _CACHE_STATS[name] = _CACHE_STATS.get(name, 0) + delta
+
+
+def get_cache_stats():
+    with _CACHE_LOCK:
+        s1 = len(_STAGE1_CACHE)
+        s3 = len(_STAGE3_CACHE)
+        stats = dict(_CACHE_STATS)
+    with _INFLIGHT_LOCK:
+        inflight = len(_INFLIGHT_EVENTS)
+    total_lookups = (
+        stats["stage1_hits"] + stats["stage1_misses"]
+        + stats["stage3_hits"] + stats["stage3_misses"]
+    )
+    total_hits = stats["stage1_hits"] + stats["stage3_hits"]
+    hit_rate = round((total_hits / total_lookups) * 100.0, 2) if total_lookups else 0.0
+    return {
+        "stage1_entries": s1,
+        "stage3_entries": s3,
+        "max_entries": _MAX_CACHE_ENTRIES,
+        "inflight_lookups": inflight,
+        "hit_rate_pct": hit_rate,
+        **stats,
+    }
+
+
+def get_cached_titles(query="", limit=6):
+    """Return real movie titles currently cached in Stage 1 matching query."""
+    needle = str(query or "").strip().lower()
+    now = time.time()
+    results = []
+    seen = set()
+    with _CACHE_LOCK:
+        for key, (expires_at, value) in reversed(list(_STAGE1_CACHE.items())):
+            if now >= expires_at or value is _MISS or not isinstance(value, dict):
+                continue
+            details = value.get("details") or {}
+            title = str(details.get("Movie") or key).strip()
+            norm = title.lower()
+            if not title or norm in seen:
+                continue
+            if needle and needle not in norm and needle not in str(key).lower():
+                continue
+            seen.add(norm)
+            results.append({
+                "title": title,
+                "year": value.get("year") or "",
+                "poster": value.get("poster") or value.get("fallback_poster") or "",
+                "source": "cache",
+            })
+            if len(results) >= max(1, int(limit)):
+                break
+    return results
+
+
+def _acquire_singleflight(flight_key, wait_timeout=25.0):
+    """Coordinate concurrent identical lookups so only one thread hits upstream."""
+    with _INFLIGHT_LOCK:
+        event = _INFLIGHT_EVENTS.get(flight_key)
+        if event is None:
+            event = threading.Event()
+            _INFLIGHT_EVENTS[flight_key] = event
+            return True, event
+    event.wait(timeout=wait_timeout)
+    return False, event
+
+
+def _release_singleflight(flight_key, event):
+    with _INFLIGHT_LOCK:
+        current = _INFLIGHT_EVENTS.get(flight_key)
+        if current is event:
+            _INFLIGHT_EVENTS.pop(flight_key, None)
+    event.set()
 
 
 class _CachedLink:
@@ -128,6 +233,41 @@ class request_generator:
     def session(self):
         return _get_session()
 
+    def _fetch_html(self, url):
+        """Fetch an upstream HTML page with exponential backoff only on transient errors."""
+        last_exc = None
+        for attempt in range(3):
+            try:
+                _record_stat("upstream_requests")
+                resp = self.session.get(url, timeout=_REQUEST_TIMEOUT)
+                if resp.status_code in (429, 500, 502, 503, 504):
+                    if attempt < 2:
+                        retry_after = resp.headers.get("Retry-After", "").strip()
+                        if retry_after.isdigit():
+                            delay = min(3.0, max(0.15, float(retry_after)))
+                        else:
+                            delay = 0.2 * (2 ** attempt)
+                        time.sleep(delay)
+                        continue
+                resp.raise_for_status()
+                return resp.content
+            except requests.HTTPError as exc:
+                # Never retry permanent 4xx client errors (400, 403, 404, 410, etc.)
+                status_code = exc.response.status_code if exc.response is not None else 0
+                if 400 <= status_code < 500 and status_code != 429:
+                    raise
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(0.2 * (2 ** attempt))
+            except (requests.Timeout, requests.ConnectionError) as exc:
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(0.2 * (2 ** attempt))
+            except requests.RequestException as exc:
+                last_exc = exc
+                break
+        raise last_exc
+
     def _apply_tmdb_results(self, extractor):
         if not extractor:
             return
@@ -149,171 +289,166 @@ class request_generator:
         if not self.bg_poster and self.poster:
             self.bg_poster = self.poster
 
+    def _hydrate_stage1_from_cache(self, cached):
+        self.dow_pc = _CachedYear(cached["year"])
+        self.link1 = cached["link1"]
+        self.poster = cached["poster"]
+        self.bg_poster = cached["bg_poster"]
+        self.fallback_poster = cached["fallback_poster"]
+        self.details = dict(cached["details"])
+        self.links = [_CachedLink(q["t"], q["h"]) for q in cached["qualities"]]
+        self.count = [q["t"] for q in cached["qualities"] if q["t"]]
+        return bool(self.count)
+
     # --------------------------------------------------
     # STAGE 1
     # --------------------------------------------------
 
     def stage1(self):
-        print("\n" + "=" * 50)
-        print("STAGE 1")
-        print("=" * 50)
-
         self.start_time = time.time()
 
         cache_key = self.movie_name.lower().strip()
         cached = _cache_get(_STAGE1_CACHE, cache_key)
+        if cached is _MISS:
+            _record_stat("stage1_hits")
+            return False
         if cached is not None:
-            print("CACHE HIT (STAGE 1):", self.movie_name)
-            self.dow_pc = _CachedYear(cached["year"])
-            self.link1 = cached["link1"]
-            self.poster = cached["poster"]
-            self.bg_poster = cached["bg_poster"]
-            self.fallback_poster = cached["fallback_poster"]
-            self.details = dict(cached["details"])
-            self.links = [_CachedLink(q["t"], q["h"]) for q in cached["qualities"]]
-            self.count = [q["t"] for q in cached["qualities"] if q["t"]]
-            return bool(self.count)
+            _record_stat("stage1_hits")
+            return self._hydrate_stage1_from_cache(cached)
 
-        # Start TMDB search immediately in parallel with moviesda URL discovery
-        self._tmdb_extractor = ExtractBG(self.movie_name)
-        executor = ThreadPoolExecutor(max_workers=2)
-        tmdb_search_future = executor.submit(self._tmdb_extractor.prefetch_search)
+        flight_key = ("stage1", cache_key)
+        is_leader, event = _acquire_singleflight(flight_key)
+        if not is_leader:
+            _record_stat("singleflight_deduped")
+            cached = _cache_get(_STAGE1_CACHE, cache_key)
+            if cached is _MISS or cached is None:
+                return False
+            _record_stat("stage1_hits")
+            return self._hydrate_stage1_from_cache(cached)
 
-        try:
-            self.dow_pc = down(self.movie_name, self.base_url)
-            self.dow_pc.start()
-        except Exception as e:
-            print("DOWN ERROR:", e)
-            executor.shutdown(wait=False, cancel_futures=True)
-            return False
-
-        if not self.dow_pc.result_url:
-            print("Movie URL not found")
-            executor.shutdown(wait=False, cancel_futures=True)
-            return False
-
-        print("Movie URL:")
-        print(self.dow_pc.result_url)
+        _record_stat("stage1_misses")
 
         try:
-            data = self.session.get(self.dow_pc.result_url, timeout=_REQUEST_TIMEOUT)
-            data.raise_for_status()
-        except requests.RequestException as e:
-            print("REQUEST ERROR:", e)
-            executor.shutdown(wait=False, cancel_futures=True)
-            return False
+            self._tmdb_extractor = ExtractBG(self.movie_name)
+            tmdb_search_future = _SHARED_EXECUTOR.submit(self._tmdb_extractor.prefetch_search)
 
-        soup = _make_soup(data.content)
-
-        extract = soup.select_one("div.f a[href]")
-        if not extract:
-            extract = soup.select_one("div.folder div.left a[href]")
-
-        if not extract:
-            print("First link not found")
-            executor.shutdown(wait=False, cancel_futures=True)
-            return False
-
-        self.link1 = extract.get("href")
-        print("LINK 1:")
-        print(self.link1)
-
-        # Movie details
-        for item in soup.select("ul.movie-info li"):
-            key = item.select_one("strong")
-            value = item.select_one("span")
-            if key and value:
-                key_text = key.get_text(" ", strip=True).strip(":")
-                value_text = value.get_text(" ", strip=True)
-                self.details[key_text] = value_text
-
-        # Fallback poster from source movie page
-        fallback_img = (
-            soup.select_one("div.movie-poster img[src]")
-            or soup.select_one("div.poster img[src]")
-            or soup.select_one("div.cover img[src]")
-            or soup.select_one("div.left img[src]")
-        )
-        if fallback_img and fallback_img.get("src"):
-            self.fallback_poster = urljoin(self.base_url, fallback_img["src"].strip())
-        else:
-            og_img = soup.select_one("meta[property='og:image'][content]")
-            if og_img and og_img.get("content"):
-                self.fallback_poster = urljoin(self.base_url, og_img["content"].strip())
-
-        # Resolve TMDB poster + wide backdrop + overview in parallel with stage2
-        def finish_tmdb():
             try:
-                tmdb_search_future.result()
-                resolved = self._tmdb_extractor.resolve(year=self.dow_pc.year)
-
-                # Only retry with page's cleaned title if initial prefetched search missed
-                if not resolved:
-                    clean_title = self.details.get("Movie") or self.movie_name
-                    cleaned = ExtractBG._clean_movie_name(clean_title)
-                    if cleaned and cleaned.lower() != self._tmdb_extractor.movie_name.lower():
-                        retry_extractor = ExtractBG(cleaned, self.dow_pc.year)
-                        if retry_extractor.stage_one():
-                            self._tmdb_extractor = retry_extractor
-
-                self._apply_tmdb_results(self._tmdb_extractor)
+                self.dow_pc = down(self.movie_name, self.base_url)
+                self.dow_pc.start()
             except Exception as e:
-                print("TMDB BEGIN ERROR:", e)
-                if not self.poster and self.fallback_poster:
-                    self.poster = self.fallback_poster
-                if not self.bg_poster and self.poster:
-                    self.bg_poster = self.poster
+                logger.warning("Discovery failed for '%s': %s", self.movie_name, e)
+                tmdb_search_future.cancel()
+                return False
 
-        tmdb_resolve_future = executor.submit(finish_tmdb)
-        stage2_ok = self.stage2(self.link1)
-        tmdb_resolve_future.result()
-        executor.shutdown(wait=False)
+            if not self.dow_pc.result_url:
+                tmdb_search_future.cancel()
+                _cache_set(_STAGE1_CACHE, cache_key, _MISS, ttl=_NEGATIVE_CACHE_TTL)
+                return False
 
-        if stage2_ok and self.count:
-            qualities = []
-            for link in self.links:
-                t = link.get_text(" ", strip=True)
-                h = link.get("href", "")
-                if t and h:
-                    qualities.append({"t": t, "h": h})
-            if qualities:
-                _cache_set(_STAGE1_CACHE, cache_key, {
-                    "year": getattr(self.dow_pc, "year", None),
-                    "link1": self.link1,
-                    "poster": self.poster,
-                    "bg_poster": self.bg_poster,
-                    "fallback_poster": self.fallback_poster,
-                    "details": dict(self.details),
-                    "qualities": qualities,
-                })
+            try:
+                content = self._fetch_html(self.dow_pc.result_url)
+            except requests.RequestException as e:
+                logger.warning("Stage 1 request failed for '%s': %s", self.movie_name, e)
+                tmdb_search_future.cancel()
+                return False
 
-        return stage2_ok
+            soup = _make_soup(content)
+
+            extract = soup.select_one("div.f a[href]")
+            if not extract:
+                extract = soup.select_one("div.folder div.left a[href]")
+
+            if not extract:
+                tmdb_search_future.cancel()
+                return False
+
+            self.link1 = extract.get("href")
+
+            for item in soup.select("ul.movie-info li"):
+                key = item.select_one("strong")
+                value = item.select_one("span")
+                if key and value:
+                    key_text = key.get_text(" ", strip=True).strip(":")
+                    value_text = value.get_text(" ", strip=True)
+                    self.details[key_text] = value_text
+
+            fallback_img = (
+                soup.select_one("div.movie-poster img[src]")
+                or soup.select_one("div.poster img[src]")
+                or soup.select_one("div.cover img[src]")
+                or soup.select_one("div.left img[src]")
+            )
+            if fallback_img and fallback_img.get("src"):
+                self.fallback_poster = urljoin(self.base_url, fallback_img["src"].strip())
+            else:
+                og_img = soup.select_one("meta[property='og:image'][content]")
+                if og_img and og_img.get("content"):
+                    self.fallback_poster = urljoin(self.base_url, og_img["content"].strip())
+
+            def finish_tmdb():
+                try:
+                    tmdb_search_future.result()
+                    resolved = self._tmdb_extractor.resolve(year=self.dow_pc.year)
+
+                    if not resolved:
+                        clean_title = self.details.get("Movie") or self.movie_name
+                        cleaned = ExtractBG._clean_movie_name(clean_title)
+                        if cleaned and cleaned.lower() != self._tmdb_extractor.movie_name.lower():
+                            retry_extractor = ExtractBG(cleaned, self.dow_pc.year)
+                            if retry_extractor.stage_one():
+                                self._tmdb_extractor = retry_extractor
+
+                    self._apply_tmdb_results(self._tmdb_extractor)
+                except Exception as e:
+                    logger.debug("TMDB resolve fallback for '%s': %s", self.movie_name, e)
+                    if not self.poster and self.fallback_poster:
+                        self.poster = self.fallback_poster
+                    if not self.bg_poster and self.poster:
+                        self.bg_poster = self.poster
+
+            tmdb_resolve_future = _SHARED_EXECUTOR.submit(finish_tmdb)
+            stage2_ok = self.stage2(self.link1)
+            tmdb_resolve_future.result()
+
+            if stage2_ok and self.count:
+                qualities = []
+                for link in self.links:
+                    t = link.get_text(" ", strip=True)
+                    h = link.get("href", "")
+                    if t and h:
+                        qualities.append({"t": t, "h": h})
+                if qualities:
+                    _cache_set(_STAGE1_CACHE, cache_key, {
+                        "year": getattr(self.dow_pc, "year", None),
+                        "link1": self.link1,
+                        "poster": self.poster,
+                        "bg_poster": self.bg_poster,
+                        "fallback_poster": self.fallback_poster,
+                        "details": dict(self.details),
+                        "qualities": qualities,
+                    })
+
+            return stage2_ok
+        finally:
+            _release_singleflight(flight_key, event)
 
     # --------------------------------------------------
     # STAGE 2
     # --------------------------------------------------
 
     def stage2(self, link1):
-        print("\n" + "=" * 50)
-        print("STAGE 2")
-        print("=" * 50)
-
         if not link1:
-            print("LINK 1 is empty")
             return False
 
         url = link1 if link1.startswith("http") else self.base_url + link1.lstrip("/")
-        print("URL:")
-        print(url)
 
         try:
-            data = self.session.get(url, timeout=_REQUEST_TIMEOUT)
-            data.raise_for_status()
+            content = self._fetch_html(url)
         except requests.RequestException as e:
-            print("REQUEST ERROR:", e)
+            logger.warning("Stage 2 request failed: %s", e)
             return False
 
-        soup = _make_soup(data.content)
+        soup = _make_soup(content)
 
         self.links = soup.select("div.f a[href]")
         if not self.links:
@@ -325,11 +460,7 @@ class request_generator:
             if text:
                 self.count.append(text)
 
-        print("\nAVAILABLE QUALITIES:")
-        for quality in self.count:
-            print(" -", quality)
-
-        return True
+        return bool(self.count)
 
     # --------------------------------------------------
     # SELECT QUALITY
@@ -339,15 +470,9 @@ class request_generator:
         if not self.start_time:
             self.start_time = time.time()
 
-        print("\n" + "=" * 50)
-        print("QUALITY SELECTION")
-        print("=" * 50)
-
         wanted_quality = str(self.quality).lower().strip()
-        print("Wanted quality:", wanted_quality)
 
         if not self.links:
-            print("No quality links available")
             return False
 
         self.link2 = None
@@ -356,18 +481,15 @@ class request_generator:
             text = div.get_text(" ", strip=True).lower()
             if wanted_quality in text or wanted_quality in href.lower():
                 self.link2 = href
-                print("QUALITY FOUND:", self.link2)
                 break
 
         if self.link2 is None:
-            print("Quality not found:", self.quality)
             return False
 
-        # Fast TTL cache check for resolved final link
         cache_key = (self.movie_name.lower().strip(), wanted_quality, self.link2)
         cached = _cache_get(_STAGE3_CACHE, cache_key)
         if cached is not None:
-            print("CACHE HIT (FINAL LINK):", cached["f_link"])
+            _record_stat("stage3_hits")
             self.f_link = cached["f_link"]
             for k, v in cached["details"].items():
                 if v:
@@ -378,51 +500,59 @@ class request_generator:
                 self.bg_poster = cached["bg_poster"]
             return True
 
-        if not self.poster and not self.bg_poster:
-            def fetch_tmdb():
-                try:
-                    search_title = self.details.get("Movie") or self.movie_name
-                    release_year = getattr(self.dow_pc, "year", None) if self.dow_pc else None
-                    process_bg = ExtractBG(search_title, release_year)
-                    if process_bg.stage_one():
-                        self._apply_tmdb_results(process_bg)
-                    else:
-                        print("TMDB poster extraction failed")
-                except Exception as e:
-                    print("POSTER ERROR:", e)
+        flight_key = ("stage3", cache_key)
+        is_leader, event = _acquire_singleflight(flight_key)
+        if not is_leader:
+            _record_stat("singleflight_deduped")
+            cached = _cache_get(_STAGE3_CACHE, cache_key)
+            if cached is None:
+                return False
+            _record_stat("stage3_hits")
+            self.f_link = cached["f_link"]
+            for k, v in cached["details"].items():
+                if v:
+                    self.details[k] = v
+            if not self.poster and cached.get("poster"):
+                self.poster = cached["poster"]
+            if not self.bg_poster and cached.get("bg_poster"):
+                self.bg_poster = cached["bg_poster"]
+            return True
 
-                if not self.poster and self.fallback_poster:
-                    self.poster = self.fallback_poster
-                if not self.bg_poster and self.poster:
-                    self.bg_poster = self.poster
+        _record_stat("stage3_misses")
 
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                tmdb_future = executor.submit(fetch_tmdb)
-                stage3_future = executor.submit(self.stage3, self.link2)
+        try:
+            if not self.poster and not self.bg_poster:
+                def fetch_tmdb():
+                    try:
+                        search_title = self.details.get("Movie") or self.movie_name
+                        release_year = getattr(self.dow_pc, "year", None) if self.dow_pc else None
+                        process_bg = ExtractBG(search_title, release_year)
+                        if process_bg.stage_one():
+                            self._apply_tmdb_results(process_bg)
+                    except Exception as e:
+                        logger.debug("TMDB fallback error: %s", e)
+
+                    if not self.poster and self.fallback_poster:
+                        self.poster = self.fallback_poster
+                    if not self.bg_poster and self.poster:
+                        self.bg_poster = self.poster
+
+                tmdb_future = _SHARED_EXECUTOR.submit(fetch_tmdb)
+                stage3_future = _SHARED_EXECUTOR.submit(self.stage3, self.link2)
                 result = stage3_future.result()
                 tmdb_future.result()
-        else:
-            result = self.stage3(self.link2)
+            else:
+                result = self.stage3(self.link2)
 
-        if result and self.f_link:
-            _cache_set(_STAGE3_CACHE, cache_key, {
-                "f_link": self.f_link,
-                "details": dict(self.details),
-                "poster": self.poster,
-                "bg_poster": self.bg_poster,
-            })
-
-        print("\n" + "=" * 50)
-        print("FINAL RESULT")
-        print("=" * 50)
-        print("Movie       :", self.movie_name)
-        print("Quality     :", self.quality)
-        print("Year        :", getattr(self.dow_pc, "year", None))
-        print("Poster      :", self.poster)
-        print("Background  :", self.bg_poster)
-        print("Final Link  :", self.f_link)
-        print("Details     :", self.details)
-        print("=" * 50)
+            if result and self.f_link:
+                _cache_set(_STAGE3_CACHE, cache_key, {
+                    "f_link": self.f_link,
+                    "details": dict(self.details),
+                    "poster": self.poster,
+                    "bg_poster": self.bg_poster,
+                })
+        finally:
+            _release_singleflight(flight_key, event)
 
         return result
 
@@ -431,33 +561,24 @@ class request_generator:
     # --------------------------------------------------
 
     def stage3(self, link2):
-        print("\n" + "=" * 50)
-        print("STAGE 3")
-        print("=" * 50)
-
         if not link2:
-            print("LINK 2 is empty")
             return False
 
         url = link2 if link2.startswith("http") else self.base_url + link2.lstrip("/")
-        print("URL:", url)
 
         try:
-            data = self.session.get(url, timeout=_REQUEST_TIMEOUT)
-            data.raise_for_status()
+            content = self._fetch_html(url)
         except requests.RequestException as e:
-            print("REQUEST ERROR:", e)
+            logger.warning("Stage 3 request failed: %s", e)
             return False
 
-        soup = _make_soup(data.content)
+        soup = _make_soup(content)
 
         dd_link = soup.select_one("div.left a[href]") or soup.select_one("div.dlink a[href]")
         if not dd_link:
-            print("LINK 3 not found")
             return False
 
         self.link3 = dd_link.get("href")
-        print("LINK 3:", self.link3)
 
         for item in soup.select("div.left li"):
             text = item.get_text(" ", strip=True)
@@ -480,25 +601,18 @@ class request_generator:
     # --------------------------------------------------
 
     def stage4(self, link3):
-        print("\n" + "=" * 50)
-        print("STAGE 4")
-        print("=" * 50)
-
         if not link3:
-            print("LINK 3 is empty")
             return False
 
         url = link3 if link3.startswith("http") else self.base_url + link3.lstrip("/")
-        print("URL:", url)
 
         try:
-            data = self.session.get(url, timeout=_REQUEST_TIMEOUT)
-            data.raise_for_status()
+            content = self._fetch_html(url)
         except requests.RequestException as e:
-            print("REQUEST ERROR:", e)
+            logger.warning("Stage 4 request failed: %s", e)
             return False
 
-        soup = _make_soup(data.content)
+        soup = _make_soup(content)
 
         for item in soup.select("div.details"):
             strong = item.select_one("strong")
@@ -512,14 +626,10 @@ class request_generator:
 
         dlink = soup.select_one("div.download a[href]") or soup.select_one("div.dlink a[href]")
         if not dlink:
-            print("LINK 4 not found")
             return False
 
-        self.link4 = dlink.get("href")
-        print("LINK 4:", self.link4)
-
         self.link4 = (
-            self.link4
+            dlink.get("href")
             .replace("/download.moviespage.xyz/", "/movies.downloadpage.xyz/")
             .replace("/file/", "/page/")
         )
@@ -531,49 +641,23 @@ class request_generator:
     # --------------------------------------------------
 
     def stage5(self, link4):
-        print("\n" + "=" * 50)
-        print("STAGE 5")
-        print("=" * 50)
-
         if not link4:
-            print("LINK 4 is empty")
             return False
-
-        print("URL:", link4)
 
         try:
-            data = self.session.get(link4, timeout=_REQUEST_TIMEOUT)
-            data.raise_for_status()
+            content = self._fetch_html(link4)
         except requests.RequestException as e:
-            print("REQUEST ERROR:", e)
+            logger.warning("Stage 5 request failed: %s", e)
             return False
 
-        soup = _make_soup(data.content)
+        soup = _make_soup(content)
 
         d_link2 = soup.select_one("div.dlink a[href]") or soup.select_one("div.download a[href]")
         if not d_link2:
-            print("FINAL LINK NOT FOUND")
             return False
 
         self.f_link = d_link2.get("href")
-        print("\nFINAL LINK:", self.f_link)
-
-        if self.start_time:
-            elapsed = time.time() - self.start_time
-            print("\nTime:", round(elapsed, 2), "seconds")
-
-        return True
-
-    # --------------------------------------------------
-    # DOWNLOAD PROCESS
-    # --------------------------------------------------
-
-    def downdload_process(self, link5):
-        if not link5:
-            print("Download URL is empty")
-            return False
-        print("Download URL:", link5)
-        return True
+        return bool(self.f_link)
 
 
 rg = request_generator

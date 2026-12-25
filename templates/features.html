@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#06070c">
+    <meta name="theme-color" content="#0d0d0d">
     <title>INFOJOY Features — Movie Discovery &amp; Multi-Stream Download Engine</title>
     <meta name="description" content="Explore INFOJOY features including instant async movie discovery, rich TMDB posters and metadata, quality selection, and multi-stream turbo downloading.">
     <meta name="keywords" content="INFOJOY features, INFOJOY Movies, INFOJOY Movie Platform, movie discovery, multi-stream downloader">
@@ -20,13 +20,15 @@
     <meta property="og:title" content="INFOJOY Features — Movie Discovery &amp; Multi-Stream Engine">
     <meta property="og:description" content="Discover the speed and cinema features that power INFOJOY — Infinity of Joy.">
     <meta property="og:url" content="{{ site_url }}/features">
-    <meta property="og:image" content="{{ site_url }}{{ url_for('static', filename='images/favicon.svg') }}">
+    <meta property="og:image" content="{{ site_url }}{{ url_for('static', filename='images/og-preview.png') }}">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="INFOJOY Features — Movie Discovery &amp; Multi-Stream Engine">
     <meta name="twitter:description" content="Instant async movie discovery, rich TMDB artwork, and accelerated multi-stream downloading on INFOJOY.">
-    <meta name="twitter:image" content="{{ site_url }}{{ url_for('static', filename='images/favicon.svg') }}">
+    <meta name="twitter:image" content="{{ site_url }}{{ url_for('static', filename='images/og-preview.png') }}">
 
     <!-- Structured Data (JSON-LD) -->
     <script type="application/ld+json">
@@ -49,7 +51,8 @@
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=50">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=62">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=62">
 </head>
 
 <body>
@@ -57,34 +60,16 @@
     <div class="ambient ambient-blue" aria-hidden="true"></div>
     <div class="ambient ambient-cyan" aria-hidden="true"></div>
 
-    <header class="header">
-        <nav class="navbar" aria-label="Main navigation">
-            <a href="/" class="logo">
-                <span class="logo-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
-                    </svg>
-                </span>
-                <span>INFO<span class="gradient-text">JOY</span></span>
-            </a>
-
-            <div class="nav-links">
-                <a href="/">Home</a>
-                <a href="/#trending">Trending</a>
-                <a href="/features" class="nav-active">Features</a>
-                <a href="/about">About</a>
-                <a href="/downloads" class="nav-pill">Downloads</a>
-            </div>
-        </nav>
-    </header>
+    {% set active_page = 'features' %}
+    {% include "_header.html" %}
 
     <main>
-        <section class="features-section" style="padding-top: 130px; min-height: 75vh;">
+        <section class="features-section page-hero-section">
             <div class="section-header">
                 <div>
                     <span class="section-label">PLATFORM CAPABILITIES</span>
                     <h1>INFOJOY <span class="gradient-text">Features</span></h1>
-                    <p>Engineered from movie search to quality selection and high-speed downloads.</p>
+                    <p>Engineered from movie search to quality selection and high-speed downloads for concurrent users.</p>
                 </div>
             </div>
 
@@ -98,7 +83,7 @@
                     </div>
                     <h2>Instant Async Discovery</h2>
                     <p>
-                        Scans release years and available editions concurrently so INFOJOY surfaces the right movie page quickly without manual browsing.
+                        Pooled asynchronous probing scans release years and editions concurrently while coalescing identical lookups for sub-second repeat searches.
                     </p>
                 </article>
 
@@ -108,9 +93,9 @@
                             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
                         </svg>
                     </div>
-                    <h2>Multi-Stream Turbo Engine</h2>
+                    <h2>Adaptive Multi-Stream Engine</h2>
                     <p>
-                        HTTP byte-range downloading accelerates transfers on desktop and uses a signed in-page web stream relay on cloud deployments with live speed, progress, and ETA.
+                        Byte-range parallel downloading with automatic segment resume, instant socket cancellation, and a signed same-origin web relay on Vercel.
                     </p>
                 </article>
 
@@ -127,43 +112,58 @@
                         Automatic TMDB posters, cinematic backdrops, ratings, runtime, cast, director, language, resolution, and file size presented cleanly.
                     </p>
                 </article>
+
+                <article class="feature-card">
+                    <div class="feature-icon emerald">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                        </svg>
+                    </div>
+                    <h2>Isolated Per-User Jobs</h2>
+                    <p>
+                        Every search and download runs with its own unique job ID, session ownership, and signed state token so concurrent users never collide.
+                    </p>
+                </article>
+
+                <article class="feature-card">
+                    <div class="feature-icon purple">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                        </svg>
+                    </div>
+                    <h2>Live Telemetry Dashboard</h2>
+                    <p>
+                        Track real-time percentage, MB/s transfer speed, downloaded vs total size, elapsed duration, and ETA with Start, Cancel, and Retry controls.
+                    </p>
+                </article>
+
+                <article class="feature-card">
+                    <div class="feature-icon cyan">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                        </svg>
+                    </div>
+                    <h2>Hardened URL &amp; Token Security</h2>
+                    <p>
+                        Strict SSRF filtering blocks private networks, localhost, and cloud metadata IPs across redirects, paired with HMAC-signed state tokens.
+                    </p>
+                </article>
             </div>
 
-            <div style="margin-top: 48px; display: flex; gap: 16px; flex-wrap: wrap;">
+            <div class="cta-row">
                 <a href="/" class="primary-button">
                     <span>Search Movies Now</span>
                 </a>
-                <a href="/about" class="secondary-button">
-                    <span>About INFOJOY</span>
+                <a href="/downloads" class="secondary-button">
+                    <span>Open Download Dashboard</span>
                 </a>
             </div>
         </section>
     </main>
 
-    <footer class="footer">
-        <div class="footer-top">
-            <a href="/" class="logo">
-                <span class="logo-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
-                    </svg>
-                </span>
-                <span>INFO<span class="gradient-text">JOY</span></span>
-            </a>
-            <p>Discover more. Download faster.</p>
-        </div>
-        <div class="footer-bottom">
-            <span>© <span id="year"></span> INFOJOY. All rights reserved.</span>
-            <span>
-                <a href="/" style="color:inherit;text-decoration:none;margin-right:16px;">Home</a>
-                <a href="/about" style="color:inherit;text-decoration:none;margin-right:16px;">About</a>
-                INFINITY OF JOY
-            </span>
-        </div>
-    </footer>
+    {% include "_footer.html" %}
 
-    <script>
-        document.getElementById("year").textContent = new Date().getFullYear();
-    </script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=62" defer></script>
 </body>
 </html>
