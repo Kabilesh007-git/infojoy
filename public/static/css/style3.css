@@ -2,67 +2,11 @@
    INFOJOY — MOVIE DETAILS & TURBO DOWNLOAD COMMAND CENTER
    ========================================================= */
 
-:root {
-    --background: #06070c;
-    --surface: rgba(14, 18, 30, 0.78);
-    --surface-card: rgba(255, 255, 255, 0.045);
-    --purple: #8b5cf6;
-    --blue: #3b82f6;
-    --cyan: #06d6e0;
-    --gold: #f5c451;
-    --emerald: #10b981;
-    --rose: #ef4444;
-    --white: #f8fafc;
-    --text: #94a3b8;
-    --border: rgba(255, 255, 255, 0.09);
-    --border-bright: rgba(255, 255, 255, 0.16);
-    --gradient: linear-gradient(120deg, var(--purple), var(--blue), var(--cyan));
-}
-
-* {
-    margin: 0;
-    padding: 0;
-    box-sizing: border-box;
-}
-
-html {
-    scroll-behavior: smooth;
-}
-
-body {
-    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    background: var(--background);
-    color: var(--white);
-    min-height: 100vh;
-    -webkit-font-smoothing: antialiased;
-}
-
-a {
-    text-decoration: none;
-    color: inherit;
-}
-
-button {
-    font: inherit;
-    cursor: pointer;
-}
-
-.gradient-text {
-    background: var(--gradient);
-    background-clip: text;
-    -webkit-background-clip: text;
-    color: transparent;
-}
-
-/* =========================================================
-   BACKGROUND
-   ========================================================= */
-
 .movie-page {
     position: relative;
-    min-height: 100vh;
+    min-height: 100dvh;
     width: 100%;
-    overflow-x: hidden;
+    overflow-x: clip;
 }
 
 .background {
@@ -73,7 +17,7 @@ button {
     background-repeat: no-repeat;
     transform: scale(1.03);
     z-index: 0;
-    filter: blur(0.5px) saturate(1.08);
+    filter: blur(1px) saturate(1.08);
 }
 
 .background-overlay {
@@ -83,112 +27,42 @@ button {
     background:
         linear-gradient(
             90deg,
-            rgba(6, 7, 12, 0.96) 0%,
-            rgba(6, 7, 12, 0.84) 45%,
-            rgba(6, 7, 12, 0.52) 100%
+            rgba(5, 6, 11, 0.96) 0%,
+            rgba(5, 6, 11, 0.86) 46%,
+            rgba(5, 6, 11, 0.56) 100%
         ),
         linear-gradient(
             0deg,
-            #06070c 0%,
-            rgba(6, 7, 12, 0.4) 55%,
-            rgba(6, 7, 12, 0.72) 100%
+            #05060b 0%,
+            rgba(5, 6, 11, 0.45) 55%,
+            rgba(5, 6, 11, 0.78) 100%
         );
 }
 
-/* =========================================================
-   NAVBAR
-   ========================================================= */
-
-.navbar {
-    position: relative;
-    z-index: 5;
-    width: min(1320px, 92%);
-    height: 76px;
-    margin: 0 auto;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+.movie-page .header {
+    background: rgba(5, 6, 11, 0.65);
 }
 
-.logo {
-    display: inline-flex;
-    align-items: center;
-    gap: 11px;
-    font-size: 20px;
-    font-weight: 800;
-}
-
-.logo-icon {
-    width: 36px;
-    height: 36px;
-    display: grid;
-    place-items: center;
-    border-radius: 10px;
-    background: var(--gradient);
-    color: #fff;
-    box-shadow: 0 8px 24px rgba(139, 92, 246, 0.35);
-}
-
-.logo-icon svg {
-    width: 15px;
-    height: 15px;
-}
-
-.nav-actions {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-
-.home-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--white);
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid var(--border-bright);
-    padding: 9px 16px;
-    border-radius: 10px;
-    font-size: 13px;
-    font-weight: 600;
-    backdrop-filter: blur(12px);
-    transition: background 0.25s ease, transform 0.25s ease;
-}
-
-.home-btn svg {
-    width: 15px;
-    height: 15px;
-}
-
-.home-btn:hover {
-    background: rgba(255, 255, 255, 0.14);
-    transform: translateY(-1px);
-}
-
-/* =========================================================
-   CONTENT
-   ========================================================= */
+/* CONTENT */
 
 .content {
     position: relative;
     z-index: 3;
-    width: min(1320px, 92%);
-    min-height: calc(100vh - 76px);
-    margin: auto;
-    padding: 36px 0 68px;
+    width: min(1280px, 92%);
+    min-height: calc(100dvh - 74px);
+    margin: 0 auto;
+    padding: 36px 0 72px;
     display: grid;
-    grid-template-columns: 340px minmax(0, 1fr);
+    grid-template-columns: 330px minmax(0, 1fr);
     align-items: start;
-    gap: 48px;
+    gap: 44px;
 }
 
-/* =========================================================
-   POSTER
-   ========================================================= */
+/* POSTER */
 
 .poster-section {
     position: sticky;
-    top: 28px;
+    top: 96px;
     display: flex;
     justify-content: center;
 }
@@ -196,7 +70,7 @@ button {
 .poster {
     display: block;
     width: 100%;
-    max-width: 340px;
+    max-width: 330px;
     aspect-ratio: 2 / 3;
     object-fit: cover;
     border-radius: 18px;
@@ -211,7 +85,7 @@ button {
 
 .poster-placeholder {
     width: 100%;
-    max-width: 340px;
+    max-width: 330px;
     aspect-ratio: 2 / 3;
     display: flex;
     flex-direction: column;
@@ -219,9 +93,9 @@ button {
     justify-content: center;
     align-items: center;
     border-radius: 18px;
-    background: rgba(14, 18, 30, 0.85);
+    background: rgba(12, 16, 27, 0.85);
     border: 1px solid var(--border-bright);
-    color: var(--text);
+    color: var(--text-muted);
     font-size: 12px;
     font-weight: 700;
     letter-spacing: 1.5px;
@@ -230,12 +104,10 @@ button {
 .poster-placeholder svg {
     width: 40px;
     height: 40px;
-    opacity: 0.5;
+    opacity: 0.55;
 }
 
-/* =========================================================
-   MOVIE INFORMATION
-   ========================================================= */
+/* MOVIE INFORMATION */
 
 .movie-information {
     width: 100%;
@@ -257,22 +129,22 @@ button {
 .movie-label {
     font-size: 11px;
     letter-spacing: 2.5px;
-    color: var(--cyan);
+    color: var(--accent-cyan);
     font-weight: 800;
 }
 
 .quality-pill {
-    padding: 4px 11px;
+    padding: 4px 12px;
     border-radius: 50px;
-    background: rgba(139, 92, 246, 0.2);
+    background: rgba(139, 92, 246, 0.22);
     border: 1px solid rgba(139, 92, 246, 0.45);
-    color: #ddd6fe;
+    color: #e9d5ff;
     font-size: 11px;
     font-weight: 700;
 }
 
 .title-section h1 {
-    font-size: clamp(32px, 4.2vw, 54px);
+    font-size: clamp(30px, 4.2vw, 52px);
     line-height: 1.1;
     font-weight: 800;
     letter-spacing: -1.4px;
@@ -285,7 +157,7 @@ button {
     flex-wrap: wrap;
     gap: 12px;
     margin-top: 14px;
-    color: var(--text);
+    color: var(--text-secondary);
     font-size: 14px;
 }
 
@@ -293,44 +165,40 @@ button {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    color: var(--white);
+    color: var(--text-primary);
 }
 
 .stars {
-    color: var(--gold);
+    color: var(--accent-gold);
     font-size: 16px;
 }
 
-/* =========================================================
-   OVERVIEW
-   ========================================================= */
+/* OVERVIEW */
 
 .overview {
     margin: 22px 0;
     padding: 18px 20px;
-    border-radius: 14px;
-    background: var(--surface-card);
-    border: 1px solid var(--border);
+    border-radius: 15px;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid var(--border-subtle);
     backdrop-filter: blur(12px);
 }
 
 .overview h2 {
-    font-size: 13px;
+    font-size: 12px;
     text-transform: uppercase;
     letter-spacing: 1.4px;
-    color: var(--text);
+    color: var(--text-muted);
     margin-bottom: 8px;
 }
 
 .overview p {
-    color: #e2e8f0;
-    line-height: 1.65;
+    color: var(--text-secondary);
+    line-height: 1.68;
     font-size: 15px;
 }
 
-/* =========================================================
-   DETAILS GRID
-   ========================================================= */
+/* DETAILS GRID */
 
 .details-grid {
     display: grid;
@@ -346,11 +214,11 @@ button {
     flex-direction: column;
     justify-content: center;
     gap: 6px;
-    background: var(--surface-card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid var(--border-subtle);
+    border-radius: 13px;
     backdrop-filter: blur(12px);
-    transition: border-color 0.25s ease, transform 0.25s ease;
+    transition: border-color 0.2s ease, transform 0.2s ease;
 }
 
 .detail-card:hover {
@@ -359,7 +227,7 @@ button {
 }
 
 .detail-card span {
-    color: var(--text);
+    color: var(--text-muted);
     font-size: 11px;
     text-transform: uppercase;
     letter-spacing: 0.8px;
@@ -367,25 +235,76 @@ button {
 }
 
 .detail-card strong {
-    color: var(--white);
+    color: var(--text-primary);
     font-size: 14px;
     font-weight: 600;
     overflow-wrap: anywhere;
 }
 
-/* =========================================================
-   DOWNLOAD COMMAND CENTER
-   ========================================================= */
+/* DOWNLOAD COMMAND CENTER */
 
 .download-section {
     margin-top: 24px;
     padding: 26px;
-    background: var(--surface);
+    background: var(--bg-glass);
     border: 1px solid var(--border-bright);
-    border-radius: 20px;
-    backdrop-filter: blur(22px);
-    -webkit-backdrop-filter: blur(22px);
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    border-radius: 22px;
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    box-shadow: var(--shadow-lg);
+}
+
+.download-movie-strip {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding-bottom: 18px;
+    margin-bottom: 18px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.mini-poster {
+    width: 46px;
+    height: 68px;
+    border-radius: 9px;
+    object-fit: cover;
+    border: 1px solid var(--border-bright);
+    background: var(--bg-elevated);
+    flex-shrink: 0;
+}
+
+.mini-movie-meta {
+    min-width: 0;
+    flex: 1;
+}
+
+.mini-movie-meta strong {
+    display: block;
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mini-movie-tags {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 5px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.mini-quality-tag {
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: rgba(6, 214, 224, 0.12);
+    border: 1px solid rgba(6, 214, 224, 0.35);
+    color: var(--accent-cyan);
+    font-size: 11px;
+    font-weight: 700;
 }
 
 .download-header {
@@ -393,7 +312,7 @@ button {
     justify-content: space-between;
     align-items: flex-start;
     gap: 16px;
-    margin-bottom: 18px;
+    margin-bottom: 16px;
 }
 
 .status-pill {
@@ -407,7 +326,7 @@ button {
     font-size: 10px;
     font-weight: 800;
     letter-spacing: 1.5px;
-    color: #cbd5e1;
+    color: var(--text-secondary);
     margin-bottom: 10px;
 }
 
@@ -415,7 +334,7 @@ button {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: #94a3b8;
+    background: var(--text-muted);
 }
 
 .status-pill.status-downloading,
@@ -423,14 +342,14 @@ button {
 .status-pill.status-starting {
     background: rgba(6, 214, 224, 0.14);
     border-color: rgba(6, 214, 224, 0.4);
-    color: var(--cyan);
+    color: var(--accent-cyan);
 }
 
 .status-pill.status-downloading .status-dot,
 .status-pill.status-connecting .status-dot,
 .status-pill.status-starting .status-dot {
-    background: var(--cyan);
-    box-shadow: 0 0 10px var(--cyan);
+    background: var(--accent-cyan);
+    box-shadow: 0 0 10px var(--accent-cyan);
     animation: pulse 1.2s ease-in-out infinite;
 }
 
@@ -447,22 +366,23 @@ button {
 .status-pill.status-redirected {
     background: rgba(6, 214, 224, 0.14);
     border-color: rgba(6, 214, 224, 0.4);
-    color: var(--cyan);
+    color: var(--accent-cyan);
 }
 
 .status-pill.status-redirected .status-dot {
-    background: var(--cyan);
-    box-shadow: 0 0 8px var(--cyan);
+    background: var(--accent-cyan);
 }
 
-.status-pill.status-error {
-    background: rgba(239, 68, 68, 0.15);
-    border-color: rgba(239, 68, 68, 0.4);
-    color: #fca5a5;
+.status-pill.status-error,
+.status-pill.status-cancelled {
+    background: rgba(244, 63, 94, 0.15);
+    border-color: rgba(244, 63, 94, 0.4);
+    color: #fda4af;
 }
 
-.status-pill.status-error .status-dot {
-    background: var(--rose);
+.status-pill.status-error .status-dot,
+.status-pill.status-cancelled .status-dot {
+    background: var(--accent-rose);
 }
 
 @keyframes pulse {
@@ -478,7 +398,7 @@ button {
 
 .mode-text {
     font-size: 13px;
-    color: var(--text);
+    color: var(--text-muted);
 }
 
 .percentage-box {
@@ -486,11 +406,11 @@ button {
 }
 
 #downloadPercentage {
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
     font-size: 26px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
-    background: var(--gradient);
+    background: var(--gradient-brand);
     background-clip: text;
     -webkit-background-clip: text;
     color: transparent;
@@ -500,21 +420,30 @@ button {
 
 .progress-track {
     width: 100%;
-    height: 10px;
+    height: 11px;
     background: rgba(255, 255, 255, 0.08);
     border-radius: 20px;
     overflow: hidden;
-    border: 1px solid rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .progress-bar {
     width: 0%;
     height: 100%;
-    background: var(--gradient);
+    background: var(--gradient-brand);
     background-size: 200% 100%;
     border-radius: 20px;
-    box-shadow: 0 0 18px rgba(6, 214, 224, 0.45);
-    transition: width 0.25s ease;
+    box-shadow: 0 0 18px rgba(6, 214, 224, 0.42);
+    transition: width 0.28s ease;
+}
+
+.progress-bar.is-active {
+    animation: progressShimmer 2s linear infinite;
+}
+
+@keyframes progressShimmer {
+    0% { background-position: 0% 50%; }
+    100% { background-position: 200% 50%; }
 }
 
 /* TELEMETRY STATS */
@@ -529,15 +458,15 @@ button {
 .stat-item {
     padding: 12px 14px;
     border-radius: 12px;
-    background: rgba(6, 7, 12, 0.5);
-    border: 1px solid var(--border);
+    background: rgba(5, 6, 11, 0.55);
+    border: 1px solid var(--border-subtle);
     display: flex;
     flex-direction: column;
     gap: 5px;
 }
 
 .stat-item span {
-    color: var(--text);
+    color: var(--text-muted);
     font-size: 11px;
     text-transform: uppercase;
     letter-spacing: 0.7px;
@@ -545,10 +474,10 @@ button {
 }
 
 .stat-item strong {
-    font-family: "JetBrains Mono", monospace;
+    font-family: var(--font-mono);
     font-size: 13px;
     font-variant-numeric: tabular-nums;
-    color: var(--white);
+    color: var(--text-primary);
 }
 
 /* FEEDBACK BANNER */
@@ -556,7 +485,7 @@ button {
 .download-feedback {
     margin-top: 16px;
     padding: 12px 15px;
-    border-radius: 11px;
+    border-radius: 12px;
     font-size: 13px;
     line-height: 1.5;
     overflow-wrap: anywhere;
@@ -569,9 +498,9 @@ button {
 }
 
 .download-feedback.error {
-    background: rgba(239, 68, 68, 0.12);
-    border: 1px solid rgba(239, 68, 68, 0.35);
-    color: #fca5a5;
+    background: rgba(244, 63, 94, 0.12);
+    border: 1px solid rgba(244, 63, 94, 0.35);
+    color: #fda4af;
 }
 
 .download-feedback.info {
@@ -592,35 +521,39 @@ button {
 .download-btn,
 .cancel-btn,
 .save-btn,
-.direct-link-btn {
+.direct-link-btn,
+.utility-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 9px;
-    padding: 13px 22px;
-    border-radius: 11px;
+    gap: 8px;
+    min-height: 46px;
+    padding: 12px 19px;
+    border-radius: 12px;
     font-size: 14px;
     font-weight: 700;
-    transition: transform 0.22s ease, box-shadow 0.22s ease, background 0.22s ease, opacity 0.22s ease;
+    transition: transform 0.2s ease, box-shadow 0.2s ease, background 0.2s ease, opacity 0.2s ease, border-color 0.2s ease;
 }
 
 .download-btn svg,
 .cancel-btn svg,
 .save-btn svg,
-.direct-link-btn svg {
+.direct-link-btn svg,
+.utility-btn svg {
     width: 16px;
     height: 16px;
+    flex-shrink: 0;
 }
 
 .download-btn {
     border: none;
-    background: var(--gradient);
+    background: var(--gradient-brand);
     color: #fff;
 }
 
 .download-btn:hover:not(:disabled) {
     transform: translateY(-2px);
-    box-shadow: 0 12px 30px rgba(59, 130, 246, 0.35);
+    box-shadow: var(--shadow-glow);
 }
 
 .download-btn:disabled {
@@ -629,13 +562,13 @@ button {
 }
 
 .cancel-btn {
-    background: rgba(239, 68, 68, 0.14);
-    border: 1px solid rgba(239, 68, 68, 0.35);
-    color: #fca5a5;
+    background: rgba(244, 63, 94, 0.14);
+    border: 1px solid rgba(244, 63, 94, 0.35);
+    color: #fda4af;
 }
 
 .cancel-btn:hover:not(:disabled) {
-    background: rgba(239, 68, 68, 0.24);
+    background: rgba(244, 63, 94, 0.24);
 }
 
 .cancel-btn:disabled {
@@ -654,33 +587,22 @@ button {
     box-shadow: 0 10px 26px rgba(16, 185, 129, 0.35);
 }
 
-.direct-link-btn {
+.direct-link-btn,
+.utility-btn {
     background: rgba(255, 255, 255, 0.06);
     border: 1px solid var(--border-bright);
-    color: var(--white);
+    color: var(--text-primary);
+    font-weight: 600;
 }
 
-.direct-link-btn:hover {
+.direct-link-btn:hover,
+.utility-btn:hover {
     background: rgba(255, 255, 255, 0.13);
-    transform: translateY(-2px);
+    border-color: rgba(6, 214, 224, 0.45);
+    transform: translateY(-1px);
 }
 
-.loading-spinner {
-    width: 16px;
-    height: 16px;
-    border: 2px solid rgba(255, 255, 255, 0.35);
-    border-top-color: #fff;
-    border-radius: 50%;
-    animation: spin 0.7s linear infinite;
-}
-
-@keyframes spin {
-    to { transform: rotate(360deg); }
-}
-
-/* =========================================================
-   RESPONSIVE
-   ========================================================= */
+/* RESPONSIVE */
 
 @media (max-width: 1050px) {
     .content {
@@ -714,7 +636,7 @@ button {
     }
 }
 
-@media (max-width: 500px) {
+@media (max-width: 520px) {
     .download-section {
         padding: 20px 16px;
     }
@@ -731,89 +653,8 @@ button {
     .download-btn,
     .cancel-btn,
     .save-btn,
-    .direct-link-btn {
-        width: 100%;
-    }
-}
-
-/* Utility Copy / Share buttons & Toast */
-body {
-    min-height: 100dvh;
-    padding-left: env(safe-area-inset-left);
-    padding-right: env(safe-area-inset-right);
-    padding-bottom: env(safe-area-inset-bottom);
-}
-
-.utility-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    padding: 13px 18px;
-    border-radius: 12px;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid var(--border-bright);
-    color: var(--white);
-    font-size: 14px;
-    font-weight: 600;
-    transition: transform 0.18s ease, background 0.18s ease, border-color 0.18s ease;
-    min-height: 46px;
-}
-
-.utility-btn svg {
-    width: 17px;
-    height: 17px;
-    flex-shrink: 0;
-}
-
-.utility-btn:hover {
-    background: rgba(255, 255, 255, 0.12);
-    border-color: rgba(6, 214, 224, 0.5);
-    transform: translateY(-1px);
-}
-
-.utility-btn:active {
-    transform: scale(0.98);
-}
-
-.toast {
-    position: fixed;
-    left: 50%;
-    bottom: calc(24px + env(safe-area-inset-bottom));
-    transform: translate(-50%, 16px);
-    z-index: 2200;
-    padding: 11px 20px;
-    border-radius: 999px;
-    background: rgba(14, 18, 30, 0.94);
-    border: 1px solid rgba(6, 214, 224, 0.45);
-    color: var(--white);
-    font-size: 13px;
-    font-weight: 600;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.22s ease, transform 0.22s ease;
-    max-width: calc(100vw - 32px);
-    text-align: center;
-}
-
-.toast.show {
-    opacity: 1;
-    transform: translate(-50%, 0);
-}
-
-@media (max-width: 500px) {
+    .direct-link-btn,
     .utility-btn {
         width: 100%;
-    }
-
-    .nav-actions {
-        gap: 6px;
-    }
-
-    .home-btn {
-        padding: 8px 11px;
-        font-size: 12px;
-        min-height: 38px;
     }
 }

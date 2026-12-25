@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#06070c">
+    <meta name="theme-color" content="#0d0d0d">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>INFOJOY — Infinity of Joy | Official Movie Platform</title>
@@ -23,13 +23,16 @@
     <meta property="og:title" content="INFOJOY — Infinity of Joy | Official Movie Platform">
     <meta property="og:description" content="Discover movies, explore cinematic details and artwork, choose your preferred resolution, and enjoy fast downloads with INFOJOY.">
     <meta property="og:url" content="{{ site_url }}/">
-    <meta property="og:image" content="{{ site_url }}{{ url_for('static', filename='images/favicon.svg') }}">
+    <meta property="og:image" content="{{ site_url }}{{ url_for('static', filename='images/og-preview.png') }}">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="INFOJOY — Infinity of Joy">
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="INFOJOY — Infinity of Joy | Official Movie Platform">
     <meta name="twitter:description" content="INFOJOY is the official movie discovery platform for exploring rich cinema details and fast quality selection.">
-    <meta name="twitter:image" content="{{ site_url }}{{ url_for('static', filename='images/favicon.svg') }}">
+    <meta name="twitter:image" content="{{ site_url }}{{ url_for('static', filename='images/og-preview.png') }}">
 
     <!-- Structured Data (JSON-LD) -->
     <script type="application/ld+json">
@@ -55,6 +58,21 @@
           "sameAs": [
             "https://github.com/Kabilesh007-git/infojoy"
           ]
+        },
+        {
+          "@type": "SoftwareApplication",
+          "@id": "{{ site_url }}/#app",
+          "name": "INFOJOY",
+          "alternateName": "INFOJOY — Infinity of Joy",
+          "applicationCategory": "EntertainmentApplication",
+          "operatingSystem": "Web",
+          "url": "{{ site_url }}/",
+          "description": "Movie discovery and multi-stream download web application with rich TMDB metadata and live progress tracking.",
+          "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "USD"
+          }
         }
       ]
     }
@@ -62,102 +80,21 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=50">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=60">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=60">
 </head>
 
 <body>
-
-    <!-- Ambient Atmospheric Glows -->
     <div class="ambient ambient-purple" aria-hidden="true"></div>
     <div class="ambient ambient-blue" aria-hidden="true"></div>
     <div class="ambient ambient-cyan" aria-hidden="true"></div>
 
-    <!-- HEADER -->
-    <header class="header">
-        <nav class="navbar" aria-label="Main navigation">
-            <a href="/" class="logo">
-                <span class="logo-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
-                    </svg>
-                </span>
-                <span>INFO<span class="gradient-text">JOY</span></span>
-            </a>
-
-            <div class="nav-links">
-                <a href="/" class="nav-active">Home</a>
-                <a href="#trending">Trending</a>
-                <a href="/features">Features</a>
-                <a href="/about">About</a>
-                <a href="/downloads" class="nav-pill">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                        <polyline points="7 10 12 15 17 10"></polyline>
-                        <line x1="12" y1="15" x2="12" y2="3"></line>
-                    </svg>
-                    Downloads
-                </a>
-            </div>
-
-            <button type="button" class="menu-button" id="menuButton" aria-label="Open menu" aria-expanded="false" aria-controls="sideMenu">
-                <span></span>
-                <span></span>
-                <span></span>
-            </button>
-        </nav>
-    </header>
-
-    <!-- SIDE MENU -->
-    <div class="menu-overlay" id="menuOverlay" aria-hidden="true"></div>
-
-    <aside class="side-menu" id="sideMenu" aria-label="Mobile navigation">
-        <div class="menu-heading">
-            <a href="/" class="logo">
-                <span class="logo-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
-                    </svg>
-                </span>
-                <span>INFO<span class="gradient-text">JOY</span></span>
-            </a>
-            <button type="button" id="closeMenu" class="close-menu" aria-label="Close menu">&times;</button>
-        </div>
-
-        <div class="side-links">
-            <a href="/">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
-                <span>Home</span>
-            </a>
-            <a href="#trending">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-                <span>Trending Movies</span>
-            </a>
-            <a href="#categories">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
-                <span>Categories</span>
-            </a>
-            <a href="/features">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
-                <span>Features</span>
-            </a>
-            <a href="/about">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg>
-                <span>About</span>
-            </a>
-            <a href="/downloads">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                <span>My Downloads</span>
-            </a>
-        </div>
-
-        <div class="side-footer">
-            <p>INFOJOY</p>
-            <span>Infinity of Joy • Cinema Platform</span>
-        </div>
-    </aside>
+    {% set active_page = 'home' %}
+    {% include "_header.html" %}
 
     <main>
         <!-- HERO SECTION -->
@@ -168,7 +105,7 @@
             <div class="hero-content">
                 <div class="hero-badge">
                     <span class="live-dot" aria-hidden="true"></span>
-                    ULTRA-FAST MULTI-STREAM ENGINE
+                    ADAPTIVE MULTI-STREAM ENGINE
                 </div>
 
                 <span class="hero-subtitle">DISCOVER SOMETHING EXTRAORDINARY</span>
@@ -180,8 +117,8 @@
                 </h1>
 
                 <p class="hero-description">
-                    Search any movie, explore rich metadata and posters, choose your preferred resolution,
-                    and download at accelerated multi-connection speeds.
+                    Search any movie, explore rich TMDB artwork and specs, select your preferred resolution,
+                    and download with isolated, real-time progress tracking.
                 </p>
 
                 <!-- SEARCH FORM -->
@@ -196,10 +133,13 @@
                             type="text"
                             name="movie"
                             id="movie"
+                            maxlength="120"
                             placeholder="Search movie title (e.g., Interstellar, Leo, Dune)..."
                             autocomplete="off"
                             required
                         >
+
+                        <span class="kbd-hint" aria-hidden="true" title="Press / to focus search">/</span>
 
                         <button type="submit" id="searchButton">
                             <span>Search Movie</span>
@@ -242,7 +182,7 @@
             </div>
 
             <div class="hero-bottom" aria-hidden="true">
-                <span class="mono-tag">16X TURBO</span>
+                <span class="mono-tag">TURBO ENGINE</span>
                 <div class="hero-progress">
                     <div></div>
                 </div>
@@ -281,7 +221,7 @@
             <div class="movie-grid" id="movieGrid">
                 <article class="movie-card" data-category="sci-fi adventure">
                     <div class="poster-container">
-                        <img src="https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg" alt="Dune Part Two poster" loading="lazy">
+                        <img src="https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg" alt="Dune Part Two poster" loading="lazy" decoding="async">
                         <div class="poster-overlay">
                             <span class="movie-rating">★ 8.5</span>
                             <button type="button" class="movie-select" data-movie="Dune Part Two">
@@ -301,7 +241,7 @@
 
                 <article class="movie-card" data-category="drama">
                     <div class="poster-container">
-                        <img src="https://image.tmdb.org/t/p/w500/ptpr0kGAckfQkJeJIt8st5dglvd.jpg" alt="Oppenheimer poster" loading="lazy">
+                        <img src="https://image.tmdb.org/t/p/w500/ptpr0kGAckfQkJeJIt8st5dglvd.jpg" alt="Oppenheimer poster" loading="lazy" decoding="async">
                         <div class="poster-overlay">
                             <span class="movie-rating">★ 8.3</span>
                             <button type="button" class="movie-select" data-movie="Oppenheimer">
@@ -321,7 +261,7 @@
 
                 <article class="movie-card" data-category="action adventure">
                     <div class="poster-container">
-                        <img src="https://image.tmdb.org/t/p/w500/8Vt6mWEReuyOf61Lnj5Xj704m8.jpg" alt="Spider-Man Across the Spider-Verse poster" loading="lazy">
+                        <img src="https://image.tmdb.org/t/p/w500/8Vt6mWEReuyOf61Lnj5Xj704m8.jpg" alt="Spider-Man Across the Spider-Verse poster" loading="lazy" decoding="async">
                         <div class="poster-overlay">
                             <span class="movie-rating">★ 8.6</span>
                             <button type="button" class="movie-select" data-movie="Spider-Man Across the Spider-Verse">
@@ -341,7 +281,7 @@
 
                 <article class="movie-card" data-category="sci-fi drama">
                     <div class="poster-container">
-                        <img src="https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxtngIHl.jpg" alt="Interstellar poster" loading="lazy">
+                        <img src="https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxtngIHl.jpg" alt="Interstellar poster" loading="lazy" decoding="async">
                         <div class="poster-overlay">
                             <span class="movie-rating">★ 8.7</span>
                             <button type="button" class="movie-select" data-movie="Interstellar">
@@ -361,7 +301,7 @@
 
                 <article class="movie-card" data-category="action adventure">
                     <div class="poster-container">
-                        <img src="https://image.tmdb.org/t/p/w500/or06FN3Dka5tukK1e9sl16pB3iy.jpg" alt="Avengers Endgame poster" loading="lazy">
+                        <img src="https://image.tmdb.org/t/p/w500/or06FN3Dka5tukK1e9sl16pB3iy.jpg" alt="Avengers Endgame poster" loading="lazy" decoding="async">
                         <div class="poster-overlay">
                             <span class="movie-rating">★ 8.4</span>
                             <button type="button" class="movie-select" data-movie="Avengers Endgame">
@@ -405,7 +345,7 @@
                     </div>
                     <h3>Instant Async Discovery</h3>
                     <p>
-                        Scans release years and editions concurrently to surface the latest verified movie page in seconds.
+                        Pooled asynchronous probing scans editions concurrently and coalesces duplicate requests for rapid results.
                     </p>
                 </div>
 
@@ -415,9 +355,9 @@
                             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
                         </svg>
                     </div>
-                    <h3>16-Stream Turbo Engine</h3>
+                    <h3>Adaptive Turbo Downloader</h3>
                     <p>
-                        Multi-connection HTTP byte-range downloading accelerates transfer speeds while tracking real-time ETA.
+                        Multi-connection HTTP byte-range downloading with automatic resume, fast cancellation, and live speed &amp; ETA.
                     </p>
                 </div>
 
@@ -466,29 +406,7 @@
         </section>
     </main>
 
-    <!-- FOOTER -->
-    <footer class="footer">
-        <div class="footer-top">
-            <a href="/" class="logo">
-                <span class="logo-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
-                    </svg>
-                </span>
-                <span>INFO<span class="gradient-text">JOY</span></span>
-            </a>
-            <p>Discover more. Download faster.</p>
-        </div>
-
-        <div class="footer-bottom">
-            <span>© <span id="year"></span> INFOJOY. All rights reserved.</span>
-            <span>
-                <a href="/features" style="color:inherit;text-decoration:none;margin-right:16px;">Features</a>
-                <a href="/about" style="color:inherit;text-decoration:none;margin-right:16px;">About</a>
-                INFINITY OF JOY
-            </span>
-        </div>
-    </footer>
+    {% include "_footer.html" %}
 
     <!-- SEARCHING OVERLAY -->
     <div class="search-overlay" id="searchOverlay" aria-hidden="true" role="status" aria-live="polite">
@@ -503,276 +421,209 @@
     <!-- TOAST -->
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=60" defer></script>
     <script>
-        const menuButton = document.getElementById("menuButton");
-        const closeMenu = document.getElementById("closeMenu");
-        const sideMenu = document.getElementById("sideMenu");
-        const menuOverlay = document.getElementById("menuOverlay");
+        (function () {
+            const movieForm = document.getElementById("movieForm");
+            const movieInput = document.getElementById("movie");
+            const searchButton = document.getElementById("searchButton");
+            const message = document.getElementById("message");
+            const searchOverlay = document.getElementById("searchOverlay");
+            const overlayTitle = document.getElementById("overlayTitle");
+            const overlayStep = document.getElementById("overlayStep");
+            const recentWrap = document.getElementById("recentSearches");
+            const recentChips = document.getElementById("recentChips");
+            const clearRecentBtn = document.getElementById("clearRecent");
+            const defaultButtonHTML = searchButton.innerHTML;
+            const RECENT_KEY = "infojoy_recent_searches";
+            let overlayTimer = null;
 
-        function openMenu() {
-            sideMenu.classList.add("active");
-            menuOverlay.classList.add("active");
-            document.body.classList.add("menu-open");
-            menuButton.setAttribute("aria-expanded", "true");
-        }
-
-        function closeSideMenu() {
-            sideMenu.classList.remove("active");
-            menuOverlay.classList.remove("active");
-            document.body.classList.remove("menu-open");
-            menuButton.setAttribute("aria-expanded", "false");
-        }
-
-        menuButton.addEventListener("click", openMenu);
-        closeMenu.addEventListener("click", closeSideMenu);
-        menuOverlay.addEventListener("click", closeSideMenu);
-
-        document.addEventListener("keydown", function(event) {
-            if (event.key === "Escape") {
-                closeSideMenu();
+            function toast(text) {
+                if (window.InfojoyUI) window.InfojoyUI.showToast(text);
             }
-        });
 
-        document.querySelectorAll(".side-links a").forEach(link => {
-            link.addEventListener("click", closeSideMenu);
-        });
-
-        const movieForm = document.getElementById("movieForm");
-        const movieInput = document.getElementById("movie");
-        const searchButton = document.getElementById("searchButton");
-        const message = document.getElementById("message");
-        const searchOverlay = document.getElementById("searchOverlay");
-        const overlayTitle = document.getElementById("overlayTitle");
-        const overlayStep = document.getElementById("overlayStep");
-        const toast = document.getElementById("toast");
-        const recentWrap = document.getElementById("recentSearches");
-        const recentChips = document.getElementById("recentChips");
-        const clearRecentBtn = document.getElementById("clearRecent");
-        const defaultButtonHTML = searchButton.innerHTML;
-        const RECENT_KEY = "infojoy_recent_searches";
-        let overlayTimer = null;
-        let toastTimer = null;
-
-        function showToast(text) {
-            if (!toast) return;
-            toast.textContent = text;
-            toast.classList.add("show");
-            clearTimeout(toastTimer);
-            toastTimer = setTimeout(() => toast.classList.remove("show"), 2600);
-        }
-
-        function loadRecentSearches() {
-            try {
-                const raw = localStorage.getItem(RECENT_KEY);
-                const list = raw ? JSON.parse(raw) : [];
-                return Array.isArray(list) ? list.slice(0, 6) : [];
-            } catch (e) {
-                return [];
+            function loadRecentSearches() {
+                try {
+                    const raw = localStorage.getItem(RECENT_KEY);
+                    const list = raw ? JSON.parse(raw) : [];
+                    return Array.isArray(list) ? list.slice(0, 6) : [];
+                } catch (e) {
+                    return [];
+                }
             }
-        }
 
-        function saveRecentSearch(term) {
-            const clean = (term || "").trim();
-            if (!clean) return;
-            try {
-                const list = loadRecentSearches().filter(item => item.toLowerCase() !== clean.toLowerCase());
-                list.unshift(clean);
-                localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 6)));
-            } catch (e) {}
-        }
-
-        function renderRecentSearches() {
-            if (!recentWrap || !recentChips) return;
-            const list = loadRecentSearches();
-            recentChips.innerHTML = "";
-            if (!list.length) {
-                recentWrap.style.display = "none";
-                return;
+            function saveRecentSearch(term) {
+                const clean = (term || "").trim();
+                if (!clean) return;
+                try {
+                    const list = loadRecentSearches().filter(item => item.toLowerCase() !== clean.toLowerCase());
+                    list.unshift(clean);
+                    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 6)));
+                } catch (e) {}
             }
-            recentWrap.style.display = "flex";
-            list.forEach(item => {
-                const chip = document.createElement("button");
-                chip.type = "button";
-                chip.className = "recent-chip";
-                chip.textContent = item;
-                chip.addEventListener("click", () => {
-                    movieInput.value = item;
-                    startSearchSubmit(item);
+
+            function renderRecentSearches() {
+                if (!recentWrap || !recentChips) return;
+                const list = loadRecentSearches();
+                recentChips.innerHTML = "";
+                if (!list.length) {
+                    recentWrap.style.display = "none";
+                    return;
+                }
+                recentWrap.style.display = "flex";
+                list.forEach(item => {
+                    const chip = document.createElement("button");
+                    chip.type = "button";
+                    chip.className = "recent-chip";
+                    chip.textContent = item;
+                    chip.addEventListener("click", () => {
+                        movieInput.value = item;
+                        startSearchSubmit(item);
+                    });
+                    recentChips.appendChild(chip);
                 });
-                recentChips.appendChild(chip);
-            });
-        }
-
-        if (clearRecentBtn) {
-            clearRecentBtn.addEventListener("click", () => {
-                try { localStorage.removeItem(RECENT_KEY); } catch (e) {}
-                renderRecentSearches();
-                showToast("Recent searches cleared");
-            });
-        }
-
-        renderRecentSearches();
-
-        function showSearchingOverlay(movieName) {
-            if (!searchOverlay) return;
-            const steps = [
-                "Scanning editions and latest releases...",
-                "Checking high-quality formats...",
-                "Fetching TMDB posters & details..."
-            ];
-            let stepIdx = 0;
-            overlayTitle.textContent = `Finding "${movieName}"`;
-            overlayStep.textContent = steps[0];
-            searchOverlay.classList.add("active");
-            searchOverlay.setAttribute("aria-hidden", "false");
-            clearInterval(overlayTimer);
-            overlayTimer = setInterval(() => {
-                stepIdx = (stepIdx + 1) % steps.length;
-                overlayStep.textContent = steps[stepIdx];
-            }, 2200);
-        }
-
-        function hideSearchingOverlay() {
-            if (!searchOverlay) return;
-            clearInterval(overlayTimer);
-            searchOverlay.classList.remove("active");
-            searchOverlay.setAttribute("aria-hidden", "true");
-        }
-
-        function startSearchSubmit(movieName) {
-            const clean = (movieName || movieInput.value || "").trim();
-            if (!clean) {
-                message.textContent = "Please enter a movie name.";
-                message.classList.add("visible");
-                movieInput.focus();
-                return false;
             }
-            movieInput.value = clean;
-            saveRecentSearch(clean);
-            searchButton.disabled = true;
-            searchButton.innerHTML = `
-                <span class="loading-spinner"></span>
-                <span>Searching...</span>
-            `;
-            showSearchingOverlay(clean);
-            if (typeof movieForm.requestSubmit === "function") {
-                movieForm.submit();
-            } else {
-                movieForm.submit();
-            }
-            return true;
-        }
 
-        window.addEventListener("pageshow", function() {
-            searchButton.disabled = false;
-            searchButton.innerHTML = defaultButtonHTML;
-            hideSearchingOverlay();
+            if (clearRecentBtn) {
+                clearRecentBtn.addEventListener("click", () => {
+                    try { localStorage.removeItem(RECENT_KEY); } catch (e) {}
+                    renderRecentSearches();
+                    toast("Recent searches cleared");
+                });
+            }
+
             renderRecentSearches();
-        });
 
-        movieForm.addEventListener("submit", function(event) {
-            const val = movieInput.value.trim();
-            if (!val) {
-                event.preventDefault();
-                message.textContent = "Please enter a movie name.";
-                message.classList.add("visible");
-                movieInput.focus();
-                return;
+            function showSearchingOverlay(movieName) {
+                if (!searchOverlay) return;
+                const steps = [
+                    "Scanning editions and latest releases...",
+                    "Checking high-quality formats...",
+                    "Fetching TMDB posters & details..."
+                ];
+                let stepIdx = 0;
+                overlayTitle.textContent = `Finding "${movieName}"`;
+                overlayStep.textContent = steps[0];
+                searchOverlay.classList.add("active");
+                searchOverlay.setAttribute("aria-hidden", "false");
+                clearInterval(overlayTimer);
+                overlayTimer = setInterval(() => {
+                    stepIdx = (stepIdx + 1) % steps.length;
+                    overlayStep.textContent = steps[stepIdx];
+                }, 2200);
             }
 
-            saveRecentSearch(val);
-            searchButton.disabled = true;
-            searchButton.innerHTML = `
-                <span class="loading-spinner"></span>
-                <span>Searching...</span>
-            `;
-            showSearchingOverlay(val);
-        });
-
-        // Press "/" anywhere outside an input to jump to search
-        document.addEventListener("keydown", function(event) {
-            if (event.key === "/" && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) {
-                event.preventDefault();
-                movieForm.scrollIntoView({ behavior: "smooth", block: "center" });
-                movieInput.focus();
+            function hideSearchingOverlay() {
+                if (!searchOverlay) return;
+                clearInterval(overlayTimer);
+                searchOverlay.classList.remove("active");
+                searchOverlay.setAttribute("aria-hidden", "true");
             }
-        });
 
-        movieInput.addEventListener("input", function() {
-            message.textContent = "";
-            message.classList.remove("visible");
-        });
+            function startSearchSubmit(movieName) {
+                const clean = (movieName || movieInput.value || "").trim();
+                if (!clean) {
+                    message.textContent = "Please enter a movie name.";
+                    message.classList.add("visible");
+                    movieInput.focus();
+                    return false;
+                }
+                movieInput.value = clean;
+                saveRecentSearch(clean);
+                searchButton.disabled = true;
+                searchButton.innerHTML = `<span class="loading-spinner"></span><span>Searching...</span>`;
+                showSearchingOverlay(clean);
+                movieForm.submit();
+                return true;
+            }
 
-        document.querySelectorAll(".movie-select").forEach(button => {
-            button.addEventListener("click", function(event) {
-                event.stopPropagation();
-                const movieName = this.dataset.movie;
-                movieInput.value = movieName;
-                message.textContent = "";
-                message.classList.remove("visible");
-                showToast(`Loaded "${movieName}"`);
-                movieForm.scrollIntoView({
-                    behavior: "smooth",
-                    block: "center"
-                });
-                setTimeout(() => movieInput.focus(), 300);
+            window.addEventListener("pageshow", function () {
+                searchButton.disabled = false;
+                searchButton.innerHTML = defaultButtonHTML;
+                hideSearchingOverlay();
+                renderRecentSearches();
             });
-        });
 
-        // Make entire trending card clickable on touch & desktop devices
-        document.querySelectorAll(".movie-card").forEach(card => {
-            card.addEventListener("click", function() {
-                const btn = this.querySelector(".movie-select");
-                if (btn) btn.click();
-            });
-        });
-
-        const focusSearchLink = document.getElementById("focusSearchLink");
-        if (focusSearchLink) {
-            focusSearchLink.addEventListener("click", function(event) {
-                event.preventDefault();
-                movieForm.scrollIntoView({ behavior: "smooth", block: "center" });
-                setTimeout(() => movieInput.focus(), 350);
-            });
-        }
-
-        const filterButtons = document.querySelectorAll(".filter-btn");
-        const movieCards = document.querySelectorAll(".movie-card");
-        const noMovies = document.getElementById("noMovies");
-
-        filterButtons.forEach(button => {
-            button.addEventListener("click", function() {
-                filterButtons.forEach(btn => btn.classList.remove("active"));
-                this.classList.add("active");
-
-                const category = this.dataset.category;
-                let visibleCount = 0;
-
-                movieCards.forEach(card => {
-                    const categories = card.dataset.category || "";
-                    const show = category === "all" || categories.includes(category);
-                    card.style.display = show ? "block" : "none";
-                    if (show) visibleCount++;
-                });
-
-                noMovies.style.display = visibleCount === 0 ? "block" : "none";
-            });
-        });
-
-        document.getElementById("year").textContent = new Date().getFullYear();
-
-        document.querySelectorAll('a[href^="#"]').forEach(anchor => {
-            anchor.addEventListener("click", function(event) {
-                const href = this.getAttribute("href");
-                if (href === "#movieForm") return;
-                const target = document.querySelector(href);
-                if (target) {
+            movieForm.addEventListener("submit", function (event) {
+                const val = movieInput.value.trim();
+                if (!val) {
                     event.preventDefault();
-                    target.scrollIntoView({ behavior: "smooth" });
+                    message.textContent = "Please enter a movie name.";
+                    message.classList.add("visible");
+                    movieInput.focus();
+                    return;
+                }
+                saveRecentSearch(val);
+                searchButton.disabled = true;
+                searchButton.innerHTML = `<span class="loading-spinner"></span><span>Searching...</span>`;
+                showSearchingOverlay(val);
+            });
+
+            document.addEventListener("keydown", function (event) {
+                if (event.key === "/" && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) {
+                    event.preventDefault();
+                    movieForm.scrollIntoView({ behavior: "smooth", block: "center" });
+                    movieInput.focus();
                 }
             });
-        });
-    </script>
 
+            movieInput.addEventListener("input", function () {
+                message.textContent = "";
+                message.classList.remove("visible");
+            });
+
+            document.querySelectorAll(".movie-select").forEach(button => {
+                button.addEventListener("click", function (event) {
+                    event.stopPropagation();
+                    const movieName = this.dataset.movie;
+                    movieInput.value = movieName;
+                    message.textContent = "";
+                    message.classList.remove("visible");
+                    toast(`Loaded "${movieName}"`);
+                    movieForm.scrollIntoView({ behavior: "smooth", block: "center" });
+                    setTimeout(() => movieInput.focus(), 280);
+                });
+            });
+
+            document.querySelectorAll(".movie-card").forEach(card => {
+                card.addEventListener("click", function () {
+                    const btn = this.querySelector(".movie-select");
+                    if (btn) btn.click();
+                });
+            });
+
+            const focusSearchLink = document.getElementById("focusSearchLink");
+            if (focusSearchLink) {
+                focusSearchLink.addEventListener("click", function (event) {
+                    event.preventDefault();
+                    movieForm.scrollIntoView({ behavior: "smooth", block: "center" });
+                    setTimeout(() => movieInput.focus(), 320);
+                });
+            }
+
+            const filterButtons = document.querySelectorAll(".filter-btn");
+            const movieCards = document.querySelectorAll(".movie-card");
+            const noMovies = document.getElementById("noMovies");
+
+            filterButtons.forEach(button => {
+                button.addEventListener("click", function () {
+                    filterButtons.forEach(btn => btn.classList.remove("active"));
+                    this.classList.add("active");
+
+                    const category = this.dataset.category;
+                    let visibleCount = 0;
+
+                    movieCards.forEach(card => {
+                        const categories = card.dataset.category || "";
+                        const show = category === "all" || categories.includes(category);
+                        card.style.display = show ? "block" : "none";
+                        if (show) visibleCount++;
+                    });
+
+                    noMovies.style.display = visibleCount === 0 ? "block" : "none";
+                });
+            });
+        })();
+    </script>
 </body>
 </html>

@@ -9,4 +9,6 @@ dependencies = [
     "beautifulsoup4>=4.12.0",
     "aiohttp>=3.9.0",
     "lxml>=5.0.0",
+    "gunicorn>=22.0.0",
+    "waitress>=3.0.0",
 ]

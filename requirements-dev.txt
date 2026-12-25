@@ -1,0 +1,4 @@
+# Development & testing dependencies (NOT installed on Vercel production builds)
+pytest>=8.0.0
+locust>=2.30.0
+waitress>=3.0.0

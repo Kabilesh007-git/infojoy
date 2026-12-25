@@ -1,10 +1,15 @@
 import asyncio
+import atexit
 import datetime
+import logging
+import os
 import re
+import threading
 import time
 
 import aiohttp
 
+logger = logging.getLogger("infojoy.discovery")
 
 # Pre-compiled patterns for fast scanning across dozens of pages
 _RE_TAGS = re.compile(r"<[^>]+>")
@@ -39,10 +44,112 @@ _TAILS = (
 )
 
 # Wait briefly after first valid hit to still catch newer editions/remakes
-_GRACE_AFTER_FIRST_MATCH = 0.9
-_MAX_CONNECTIONS = 60
+_GRACE_AFTER_FIRST_MATCH = 0.85
+_MAX_CONNECTIONS = max(4, min(32, int(os.getenv("INFOJOY_SEARCH_CONCURRENCY", "12") or "12")))
+_MAX_UPSTREAM_CONNS = max(32, int(os.getenv("INFOJOY_MAX_UPSTREAM_CONNS", "128") or "128"))
+_MAX_CONCURRENT_SEARCHES = max(2, int(os.getenv("INFOJOY_MAX_CONCURRENT_SEARCHES", "24") or "24"))
+_SEARCH_GATE_TIMEOUT = float(os.getenv("INFOJOY_SEARCH_GATE_TIMEOUT", "15") or "15")
+_GLOBAL_SEARCH_GATE = threading.BoundedSemaphore(_MAX_CONCURRENT_SEARCHES)
 _FIRST_READ_BYTES = 16384
 _MAX_READ_BYTES = 81920
+
+_DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/142.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
+class _SharedAsyncRunner:
+    """PID-safe persistent asyncio loop + pooled aiohttp session for high concurrency."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._pid = None
+        self._loop = None
+        self._thread = None
+        self._session = None
+
+    def _ensure_started(self):
+        pid = os.getpid()
+        with self._lock:
+            if (
+                self._loop is not None
+                and self._pid == pid
+                and self._thread is not None
+                and self._thread.is_alive()
+                and not self._loop.is_closed()
+            ):
+                return self._loop
+
+            ready = threading.Event()
+            loop = asyncio.new_event_loop()
+
+            def _run_loop():
+                asyncio.set_event_loop(loop)
+                ready.set()
+                loop.run_forever()
+
+            thread = threading.Thread(target=_run_loop, name="infojoy-async-discovery", daemon=True)
+            thread.start()
+            ready.wait(timeout=5.0)
+
+            self._pid = pid
+            self._loop = loop
+            self._thread = thread
+            self._session = None
+            return self._loop
+
+    async def _get_session(self):
+        if self._session is None or self._session.closed:
+            connector = aiohttp.TCPConnector(
+                limit=_MAX_UPSTREAM_CONNS,
+                limit_per_host=min(64, _MAX_UPSTREAM_CONNS),
+                ttl_dns_cache=600,
+                keepalive_timeout=30,
+                enable_cleanup_closed=True,
+            )
+            self._session = aiohttp.ClientSession(
+                connector=connector,
+                headers=_DEFAULT_HEADERS,
+            )
+        return self._session
+
+    def run(self, coro_factory, timeout=30.0):
+        loop = self._ensure_started()
+
+        async def _wrapper():
+            session = await self._get_session()
+            return await coro_factory(session)
+
+        future = asyncio.run_coroutine_threadsafe(_wrapper(), loop)
+        return future.result(timeout=timeout)
+
+    def close(self):
+        with self._lock:
+            loop = self._loop
+            session = self._session
+            self._loop = None
+            self._session = None
+        if loop and not loop.is_closed():
+            try:
+                if session and not session.closed:
+                    fut = asyncio.run_coroutine_threadsafe(session.close(), loop)
+                    fut.result(timeout=2.0)
+            except Exception:
+                pass
+            try:
+                loop.call_soon_threadsafe(loop.stop)
+            except Exception:
+                pass
+
+
+_ASYNC_RUNNER = _SharedAsyncRunner()
+atexit.register(_ASYNC_RUNNER.close)
 
 
 class RequestGenerator:
@@ -61,10 +168,6 @@ class RequestGenerator:
         self.result_url3 = None
         self.year = None
         self.results = []
-
-    # ==================================================
-    # LAST UPDATED
-    # ==================================================
 
     def get_last_updated(self, html):
         text = _RE_TAGS.sub(" ", html)
@@ -85,10 +188,6 @@ class RequestGenerator:
 
         return None
 
-    # ==================================================
-    # CHECK ONE URL (early-exit partial body read)
-    # ==================================================
-
     async def check_url(self, session, url, year, semaphore):
         if not self.search_name:
             return None
@@ -96,9 +195,9 @@ class RequestGenerator:
         async with semaphore:
             try:
                 timeout = aiohttp.ClientTimeout(
-                    total=3.0,
-                    connect=1.2,
-                    sock_read=1.8,
+                    total=10.0,
+                    sock_connect=1.8,
+                    sock_read=2.0,
                 )
 
                 async with session.get(
@@ -109,7 +208,6 @@ class RequestGenerator:
                     if response.status != 200:
                         return None
 
-                    # Read head slice first so non-matching pages bail out immediately
                     first_chunk = await response.content.read(_FIRST_READ_BYTES)
                     if not first_chunk:
                         return None
@@ -117,7 +215,6 @@ class RequestGenerator:
                     html = first_chunk.decode("utf-8", errors="ignore")
                     title_match = _RE_TITLE.search(html)
 
-                    # If <title> wasn't closed yet, pull the rest up to _MAX_READ_BYTES
                     if not title_match:
                         more_chunk = await response.content.read(_MAX_READ_BYTES - len(first_chunk))
                         if more_chunk:
@@ -133,7 +230,6 @@ class RequestGenerator:
                     if self.search_name not in norm_title:
                         return None
 
-                    # Matched! Grab remaining bytes (bounded) so "Last Updated" is included
                     last_updated = self.get_last_updated(html)
                     if last_updated is None and len(first_chunk) >= _FIRST_READ_BYTES:
                         remaining = _MAX_READ_BYTES - len(html.encode("utf-8", errors="ignore"))
@@ -142,9 +238,6 @@ class RequestGenerator:
                             if more_chunk:
                                 html += more_chunk.decode("utf-8", errors="ignore")
                                 last_updated = self.get_last_updated(html)
-
-                    print(f"FOUND [{year}]: {url}")
-                    print(f"UPDATED: {last_updated}")
 
                     return {
                         "url": url,
@@ -159,11 +252,7 @@ class RequestGenerator:
             except Exception:
                 return None
 
-    # ==================================================
-    # SEARCH
-    # ==================================================
-
-    async def search(self):
+    async def _run_search_with_session(self, session):
         start_time = time.perf_counter()
 
         if not self.movie_name or not self.search_name:
@@ -176,93 +265,52 @@ class RequestGenerator:
             for tail in _TAILS
         ]
 
-        print()
-        print("TOTAL URLS:", len(urls))
-
         semaphore = asyncio.Semaphore(_MAX_CONNECTIONS)
-        connector = aiohttp.TCPConnector(
-            limit=_MAX_CONNECTIONS,
-            limit_per_host=_MAX_CONNECTIONS,
-            ttl_dns_cache=600,
-            keepalive_timeout=30,
-            enable_cleanup_closed=True,
-        )
-
-        headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/142.0.0.0 Safari/537.36"
-            ),
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
+        tasks = {
+            asyncio.create_task(self.check_url(session, url, year, semaphore))
+            for url, year in urls
         }
 
-        async with aiohttp.ClientSession(
-            connector=connector,
-            headers=headers,
-        ) as session:
-            tasks = {
-                asyncio.create_task(self.check_url(session, url, year, semaphore))
-                for url, year in urls
-            }
+        pending = set(tasks)
+        first_match_deadline = None
+        loop = asyncio.get_running_loop()
 
-            pending = set(tasks)
-            first_match_deadline = None
-            loop = asyncio.get_running_loop()
-
-            try:
-                while pending:
-                    wait_timeout = None
-                    if first_match_deadline is not None:
-                        wait_timeout = max(0.0, first_match_deadline - loop.time())
-                        if wait_timeout <= 0.0:
-                            break
-
-                    done, pending = await asyncio.wait(
-                        pending,
-                        timeout=wait_timeout,
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-
-                    if not done:
-                        # Grace window elapsed after first valid hit
+        try:
+            while pending:
+                wait_timeout = None
+                if first_match_deadline is not None:
+                    wait_timeout = max(0.0, first_match_deadline - loop.time())
+                    if wait_timeout <= 0.0:
                         break
 
-                    for task in done:
-                        try:
-                            res = task.result()
-                            if res:
-                                self.results.append(res)
-                                if first_match_deadline is None:
-                                    first_match_deadline = loop.time() + _GRACE_AFTER_FIRST_MATCH
-                        except (asyncio.CancelledError, Exception):
-                            continue
-            finally:
-                for task in pending:
-                    task.cancel()
-                if pending:
-                    await asyncio.gather(*pending, return_exceptions=True)
+                done, pending = await asyncio.wait(
+                    pending,
+                    timeout=wait_timeout,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+
+                if not done:
+                    break
+
+                for task in done:
+                    try:
+                        res = task.result()
+                        if res:
+                            self.results.append(res)
+                            if first_match_deadline is None:
+                                first_match_deadline = loop.time() + _GRACE_AFTER_FIRST_MATCH
+                    except (asyncio.CancelledError, Exception):
+                        continue
+        finally:
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
         if not self.results:
-            print()
-            print("=" * 60)
-            print("MOVIE NOT FOUND")
-            print("=" * 60)
             elapsed = time.perf_counter() - start_time
-            print(f"SEARCH TIME: {elapsed:.2f} seconds")
+            logger.debug("Discovery miss for '%s' in %.2fs", self.movie_name, elapsed)
             return None
-
-        print()
-        print("=" * 60)
-        print("ALL MATCHING PAGES")
-        print("=" * 60)
-
-        for item in self.results:
-            print("YEAR    :", item["year"])
-            print("URL     :", item["url"])
-            print("UPDATED :", item["updated"])
-            print("-" * 60)
 
         dated_results = [item for item in self.results if item["updated"] is not None]
         if dated_results:
@@ -284,54 +332,44 @@ class RequestGenerator:
         self.year = selected["year"]
         self.result = self.result_url
 
-        print()
-        print("=" * 60)
-        print("FINAL RESULT")
-        print("=" * 60)
-        print("RESULT URL :", self.result_url)
-        print("RESULT URL1:", self.result_url1)
-        print("RESULT URL2:", self.result_url2)
-        print("RESULT URL3:", self.result_url3)
-        print("YEAR       :", self.year)
-        print("UPDATED    :", selected["updated"])
-
         elapsed = time.perf_counter() - start_time
-        print()
-        print(f"SEARCH TIME: {elapsed:.2f} seconds")
-
+        logger.debug("Discovery hit '%s' -> %s (%s) in %.2fs", self.movie_name, self.result_url, self.year, elapsed)
         return self.result
 
-    # ==================================================
-    # START
-    # ==================================================
+    async def search(self, session=None):
+        if session is not None:
+            return await self._run_search_with_session(session)
+
+        connector = aiohttp.TCPConnector(
+            limit=_MAX_CONNECTIONS,
+            limit_per_host=_MAX_CONNECTIONS,
+            ttl_dns_cache=600,
+            keepalive_timeout=30,
+            enable_cleanup_closed=True,
+        )
+        async with aiohttp.ClientSession(connector=connector, headers=_DEFAULT_HEADERS) as temp_session:
+            return await self._run_search_with_session(temp_session)
 
     def start(self):
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            self.result = asyncio.run(self.search())
-            return self.result
+        acquired = _GLOBAL_SEARCH_GATE.acquire(timeout=_SEARCH_GATE_TIMEOUT)
+        if not acquired:
+            logger.warning("Discovery concurrency limit reached for '%s'", self.movie_name)
+            self.result = None
+            return None
 
-        # Fallback if called inside an already-running event loop
-        loop = asyncio.new_event_loop()
         try:
-            self.result = loop.run_until_complete(self.search())
+            self.result = _ASYNC_RUNNER.run(
+                lambda sess: self._run_search_with_session(sess),
+                timeout=30.0,
+            )
+            return self.result
+        except Exception as exc:
+            logger.warning("Discovery runner error for '%s': %s", self.movie_name, exc)
+            self.result = None
+            return None
         finally:
-            loop.close()
-        return self.result
+            _GLOBAL_SEARCH_GATE.release()
 
 
 down = RequestGenerator
 rg = RequestGenerator
-
-
-if __name__ == "__main__":
-    process = RequestGenerator("Pudhupettai", "https://moviesda37.com/")
-    process.start()
-    print()
-    print("=" * 60)
-    print("FINAL URL :", process.result_url)
-    print("URL 1     :", process.result_url1)
-    print("URL 2     :", process.result_url2)
-    print("URL 3     :", process.result_url3)
-    print("YEAR      :", process.year)

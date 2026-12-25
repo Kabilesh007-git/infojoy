@@ -4,9 +4,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#06070c">
-    <title>INFOJOY — My Downloads</title>
-    <meta name="description" content="Manage your INFOJOY movie downloads and active transfers.">
+    <meta name="theme-color" content="#0d0d0d">
+    <title>INFOJOY — Download Dashboard</title>
+    <meta name="description" content="Manage your INFOJOY movie downloads, active transfers, and completed library.">
     <meta name="robots" content="noindex, nofollow">
     <link rel="canonical" href="{{ site_url }}/downloads">
 
@@ -15,69 +15,108 @@
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/downloads.css') }}?v=50">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=60">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/downloads.css') }}?v=60">
 </head>
 
 <body>
     <div class="ambient ambient-purple" aria-hidden="true"></div>
     <div class="ambient ambient-cyan" aria-hidden="true"></div>
 
-    <header class="navbar">
-        <a href="/" class="logo">
-            <span class="logo-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <polygon points="6 4 20 12 6 20 6 4"></polygon>
-                </svg>
-            </span>
-            <span>INFO<span class="gradient-text">JOY</span></span>
-        </a>
-
-        <a href="/" class="back-btn">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m12 19-7-7 7-7"></path>
-                <path d="M19 12H5"></path>
-            </svg>
-            <span>Back to Home</span>
-        </a>
-    </header>
+    {% set active_page = 'downloads' %}
+    {% include "_header.html" %}
 
     <main class="downloads-page">
         <div class="page-header">
             <div>
                 <span class="section-label">LIBRARY &amp; TRANSFERS</span>
-                <h1>My <span class="gradient-text">Downloads</span></h1>
+                <h1>Download <span class="gradient-text">Dashboard</span></h1>
                 {% if is_vercel %}
-                <p class="folder-path">Cloud mode active — movies save directly to your device's Downloads folder.</p>
+                <p class="folder-path">Cloud mode active — movies stream directly to your device's Downloads folder.</p>
                 {% else %}
                 <p class="folder-path">Saved folder: <code>{{ folder }}</code></p>
                 {% endif %}
             </div>
+
+            <a href="/" class="primary-button">
+                <span>Search New Movie</span>
+            </a>
         </div>
 
-        {% if active_status and active_status.running %}
-        <section class="active-transfer" id="activeTransfer">
-            <div class="transfer-top">
-                <div>
-                    <span class="live-badge">
-                        <span class="pulse-dot"></span>
-                        DOWNLOADING NOW
-                    </span>
-                    <h2 id="activeName">{{ active_status.movie_name or 'Active Download' }}</h2>
-                </div>
-                <strong id="activePercent">{{ "%.2f"|format(active_status.percentage or 0) }}%</strong>
+        <section class="jobs-section" id="jobsSection" {% if not jobs %}style="display:none;"{% endif %}>
+            <div class="jobs-section-header">
+                <h2>Recent &amp; Active Transfers (<span id="jobsCount">{{ jobs|length if jobs else 0 }}</span>)</h2>
             </div>
 
-            <div class="progress-track">
-                <div class="progress-bar" id="activeBar" style="width: {{ active_status.percentage or 0 }}%;"></div>
-            </div>
+            <div class="jobs-grid" id="jobsGrid">
+                {% if jobs %}
+                {% for job in jobs %}
+                <article class="job-card {% if job.running %}is-running{% elif job.completed %}is-completed{% elif job.status == 'error' %}is-error{% endif %}" data-job-id="{{ job.job_id }}">
+                    <div class="job-top">
+                        {% if job.poster %}
+                        <img src="{{ job.poster }}" alt="{{ job.movie_name }} poster" class="job-poster" referrerpolicy="no-referrer" decoding="async" onerror="this.style.display='none';">
+                        {% else %}
+                        <div class="job-poster-fallback" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                                <rect x="2" y="2" width="20" height="20" rx="2.18"></rect>
+                                <line x1="7" y1="2" x2="7" y2="22"></line>
+                                <line x1="17" y1="2" x2="17" y2="22"></line>
+                                <line x1="2" y1="12" x2="22" y2="12"></line>
+                            </svg>
+                        </div>
+                        {% endif %}
 
-            <div class="transfer-meta">
-                <span id="activeSpeed">{{ "%.2f"|format(active_status.speed or 0) }} MB/s</span>
-                <span id="activeEta">ETA: {{ active_status.eta or '00:00' }}</span>
-                <a href="/movie_details" class="view-transfer-link">Open Progress View →</a>
+                        <div class="job-title-wrap">
+                            <div class="job-badges">
+                                <span class="job-status-badge {% if job.running %}running{% elif job.completed %}completed{% elif job.status in ('error', 'cancelled') %}{{ job.status }}{% endif %}">
+                                    {{ (job.status or 'idle') | upper }}
+                                </span>
+                                {% if job.quality %}
+                                <span class="job-quality-badge">{{ job.quality }}</span>
+                                {% endif %}
+                            </div>
+                            <h3>{{ job.movie_name or 'Movie Download' }}</h3>
+                            <p class="job-mode">{{ job.mode or 'Ready' }}</p>
+                        </div>
+
+                        <strong class="job-percent">{{ "%.2f"|format(job.percentage or 0) }}%</strong>
+                    </div>
+
+                    <div class="progress-track">
+                        <div class="progress-bar {% if job.running %}is-active{% endif %}" style="width: {{ job.percentage or 0 }}%;"></div>
+                    </div>
+
+                    {% if job.error %}
+                    <div class="job-error-msg" role="alert">{{ job.error }}</div>
+                    {% endif %}
+
+                    <div class="job-footer">
+                        <div class="transfer-meta">
+                            <span>{{ "%.2f"|format(job.speed or 0) }} MB/s</span>
+                            <span>{{ "%.2f"|format(job.downloaded or 0) }} / {{ "%.2f"|format(job.total or 0) }} MB</span>
+                            <span>ETA: {{ job.eta or '00:00' }}</span>
+                            <span>Elapsed: {{ job.elapsed or '00:00' }}</span>
+                        </div>
+
+                        <div class="job-actions">
+                            {% if job.running %}
+                            <button type="button" class="job-btn cancel" onclick="cancelJob('{{ job.job_id }}', this)">Cancel</button>
+                            {% elif job.can_retry %}
+                            <button type="button" class="job-btn retry" onclick="retryJob('{{ job.job_id }}', this)">Retry</button>
+                            {% endif %}
+                            {% if job.completed and job.file_basename %}
+                            <a href="/download_file/{{ job.file_basename | urlencode }}" class="job-btn save">Save</a>
+                            {% endif %}
+                            {% if job.details_url %}
+                            <a href="{{ job.details_url }}" class="job-btn">Open View</a>
+                            {% endif %}
+                        </div>
+                    </div>
+                </article>
+                {% endfor %}
+                {% endif %}
             </div>
         </section>
-        {% endif %}
 
         <section class="files-card">
             <div class="files-card-header">
@@ -133,12 +172,30 @@
                 </svg>
                 <h3>No downloads yet</h3>
                 <p>Search for a movie on the home page and start a turbo download to see it here.</p>
-                <a href="/" class="primary-btn">Search Movies →</a>
+                <a href="/" class="primary-button">Search Movies →</a>
             </div>
         </section>
     </main>
 
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=60" defer></script>
     <script>
+        function escapeHtml(str) {
+            return String(str || "")
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
+        }
+
+        function formatSizeMb(mbVal) {
+            const val = Number(mbVal) || 0;
+            if (val >= 1024) return (val / 1024).toFixed(2) + " GB";
+            return val.toFixed(2) + " MB";
+        }
+
         async function deleteFile(filename, btn) {
             btn.disabled = true;
             try {
@@ -159,33 +216,161 @@
                 if (remaining === 0) {
                     document.getElementById("emptyState").style.display = "flex";
                 }
+                if (window.InfojoyUI) window.InfojoyUI.showToast("File deleted");
             } catch (error) {
                 alert(error.message);
                 btn.disabled = false;
             }
         }
 
-        {% if active_status and active_status.running %}
-        async function pollActive() {
+        async function cancelJob(jobId, btn) {
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = "Cancelling...";
+            }
             try {
-                const res = await fetch("/download_status", { cache: "no-store" });
+                const res = await fetch("/cancel_download", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ job_id: jobId })
+                });
                 const data = await res.json();
-                const pct = Math.max(0, Math.min(100, Number(data.percentage) || 0));
-                document.getElementById("activePercent").textContent = pct.toFixed(2) + "%";
-                document.getElementById("activeBar").style.width = pct + "%";
-                document.getElementById("activeSpeed").textContent = (Number(data.speed) || 0).toFixed(2) + " MB/s";
-                document.getElementById("activeEta").textContent = "ETA: " + (data.eta || "00:00");
-                if (data.running) {
-                    setTimeout(pollActive, 600);
-                } else {
-                    window.location.reload();
+                if (!res.ok || !data.success) {
+                    throw new Error(data.error || "Cancel failed");
                 }
-            } catch (e) {
-                setTimeout(pollActive, 1500);
+                if (window.InfojoyUI) window.InfojoyUI.showToast("Cancellation requested");
+                pollJobs(true);
+            } catch (err) {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = "Cancel";
+                }
+                alert(err.message);
             }
         }
-        setTimeout(pollActive, 600);
-        {% endif %}
+
+        async function retryJob(jobId, btn) {
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = "Retrying...";
+            }
+            try {
+                const res = await fetch("/retry_download", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ job_id: jobId })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.success) {
+                    throw new Error(data.error || "Retry failed");
+                }
+                if (window.InfojoyUI) window.InfojoyUI.showToast("Download restarted");
+                pollJobs(true);
+            } catch (err) {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = "Retry";
+                }
+                alert(err.message);
+            }
+        }
+
+        function renderJobCard(job) {
+            const st = String(job.status || "idle");
+            const pct = Math.max(0, Math.min(100, Number(job.percentage) || 0));
+            const cardCls = job.running ? "is-running" : (job.completed ? "is-completed" : (st === "error" ? "is-error" : ""));
+            const badgeCls = job.running ? "running" : (job.completed ? "completed" : ((st === "error" || st === "cancelled") ? st : ""));
+            const posterHtml = job.poster
+                ? `<img src="${escapeHtml(job.poster)}" alt="${escapeHtml(job.movie_name)} poster" class="job-poster" referrerpolicy="no-referrer" decoding="async" onerror="this.style.display='none';">`
+                : `<div class="job-poster-fallback" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="2" width="20" height="20" rx="2.18"></rect><line x1="7" y1="2" x2="7" y2="22"></line><line x1="17" y1="2" x2="17" y2="22"></line><line x1="2" y1="12" x2="22" y2="12"></line></svg></div>`;
+
+            const dlStr = Number(job.total) > 0
+                ? `${formatSizeMb(job.downloaded)} / ${formatSizeMb(job.total)}`
+                : formatSizeMb(job.downloaded);
+
+            return `
+                <article class="job-card ${cardCls}" data-job-id="${escapeHtml(job.job_id)}">
+                    <div class="job-top">
+                        ${posterHtml}
+                        <div class="job-title-wrap">
+                            <div class="job-badges">
+                                <span class="job-status-badge ${badgeCls}">${escapeHtml(st.toUpperCase())}</span>
+                                ${job.quality ? `<span class="job-quality-badge">${escapeHtml(job.quality)}</span>` : ""}
+                            </div>
+                            <h3>${escapeHtml(job.movie_name || "Movie Download")}</h3>
+                            <p class="job-mode">${escapeHtml(job.mode || "Ready")}</p>
+                        </div>
+                        <strong class="job-percent">${pct.toFixed(2)}%</strong>
+                    </div>
+                    <div class="progress-track">
+                        <div class="progress-bar ${job.running ? "is-active" : ""}" style="width: ${pct}%;"></div>
+                    </div>
+                    ${job.error ? `<div class="job-error-msg" role="alert">${escapeHtml(job.error)}</div>` : ""}
+                    <div class="job-footer">
+                        <div class="transfer-meta">
+                            <span>${(Number(job.speed) || 0).toFixed(2)} MB/s</span>
+                            <span>${dlStr}</span>
+                            <span>ETA: ${escapeHtml(job.eta || "00:00")}</span>
+                            <span>Elapsed: ${escapeHtml(job.elapsed || "00:00")}</span>
+                        </div>
+                        <div class="job-actions">
+                            ${job.running ? `<button type="button" class="job-btn cancel" onclick="cancelJob('${escapeHtml(job.job_id)}', this)">Cancel</button>` : ""}
+                            ${!job.running && job.can_retry ? `<button type="button" class="job-btn retry" onclick="retryJob('${escapeHtml(job.job_id)}', this)">Retry</button>` : ""}
+                            ${job.completed && job.file_basename ? `<a href="/download_file/${encodeURIComponent(job.file_basename)}" class="job-btn save">Save</a>` : ""}
+                            ${job.details_url ? `<a href="${escapeHtml(job.details_url)}" class="job-btn">Open View</a>` : ""}
+                        </div>
+                    </div>
+                </article>
+            `;
+        }
+
+        let pollTimer = null;
+        let hadRunningJobs = {{ 'true' if active_status and active_status.running else 'false' }};
+
+        async function pollJobs(immediate) {
+            clearTimeout(pollTimer);
+            try {
+                const res = await fetch("/status", { cache: "no-store" });
+                const data = await res.json();
+                const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+                const jobsSection = document.getElementById("jobsSection");
+                const jobsGrid = document.getElementById("jobsGrid");
+                const jobsCount = document.getElementById("jobsCount");
+
+                if (jobs.length > 0) {
+                    jobsSection.style.display = "block";
+                    jobsCount.textContent = String(jobs.length);
+                    jobsGrid.innerHTML = jobs.map(renderJobCard).join("");
+                }
+
+                const anyRunning = jobs.some(j => j.running);
+                if (hadRunningJobs && !anyRunning && jobs.some(j => j.completed)) {
+                    // Reload once when an active transfer completes so the Downloaded Files list updates
+                    window.location.reload();
+                    return;
+                }
+                hadRunningJobs = anyRunning;
+
+                if (anyRunning) {
+                    const delay = document.hidden ? 2500 : 850;
+                    pollTimer = setTimeout(() => pollJobs(false), delay);
+                }
+            } catch (e) {
+                if (hadRunningJobs) {
+                    pollTimer = setTimeout(() => pollJobs(false), 2000);
+                }
+            }
+        }
+
+        if (hadRunningJobs) {
+            pollTimer = setTimeout(() => pollJobs(false), 850);
+        }
+
+        document.addEventListener("visibilitychange", function () {
+            if (!document.hidden && hadRunningJobs) {
+                pollJobs(true);
+            }
+        });
     </script>
 </body>
 </html>
