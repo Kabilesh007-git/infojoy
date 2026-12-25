@@ -60,6 +60,7 @@ from downloader import MovieDownloader, get_download_folder
 from job_store import create_job_store
 from processing_unit import get_cache_stats, rg
 from security import safe_session_request, validate_safe_url
+from storage import create_storage_backend, is_safe_filename
 
 
 # ============================================================
@@ -267,6 +268,7 @@ _jobs_registry_lock = Lock()
 download_lock = _jobs_registry_lock  # Backwards-compatible alias
 _download_jobs = {}
 _JOB_STORE = create_job_store()
+_STORAGE = create_storage_backend(is_vercel=IS_VERCEL)
 _MAX_CONCURRENT_DOWNLOADS = max(1, int(os.getenv("INFOJOY_MAX_CONCURRENT_DOWNLOADS", "24") or "24"))
 _JOB_RETENTION_SECONDS = max(60, int(os.getenv("INFOJOY_JOB_RETENTION_SECONDS", "600") or "600"))
 _MAX_STORED_FINISHED_JOBS = 256
@@ -285,10 +287,30 @@ def _movie_job_key(movie_name: str, quality: str) -> str:
     return f"{str(movie_name or '').strip().lower()}::{str(quality or '').strip().lower()}"
 
 
+_DISPLAY_STATUS_MAP = {
+    "idle": "Waiting",
+    "waiting": "Waiting",
+    "starting": "Processing",
+    "connecting": "Processing",
+    "downloading": "Downloading",
+    "cancelling": "Processing",
+    "completed": "Completed",
+    "error": "Failed",
+    "failed": "Failed",
+    "cancelled": "Cancelled",
+    "expired": "Expired",
+}
+
+
+def _display_status_for(raw_status: str) -> str:
+    return _DISPLAY_STATUS_MAP.get(str(raw_status or "idle").lower(), "Waiting")
+
+
 def _default_download_status(job_id: str = ""):
     return {
         "job_id": job_id,
         "status": "idle",
+        "display_status": "Waiting",
         "running": False,
         "completed": False,
         "cancelled": False,
@@ -309,6 +331,11 @@ def _default_download_status(job_id: str = ""):
         "elapsed": "00:00",
         "filename": "",
         "file_basename": "",
+        "file_available": False,
+        "storage_backend": _STORAGE.backend_name,
+        "started_at": "",
+        "completed_at": "",
+        "expires_at": "",
         "message": "",
     }
 
@@ -344,8 +371,14 @@ def _count_active_jobs_locked() -> int:
 def _snapshot_job_status(job: dict) -> dict:
     with job["lock"]:
         snap = job["status"].copy()
-    st = snap.get("status")
-    snap["can_retry"] = st in ("error", "cancelled") and bool(job.get("details_token"))
+    st = str(snap.get("status") or "idle").lower()
+    snap["display_status"] = _display_status_for(st)
+    snap["storage_backend"] = _STORAGE.backend_name
+    if snap.get("completed") and snap.get("file_basename"):
+        snap["file_available"] = _STORAGE.exists(snap["file_basename"])
+    else:
+        snap["file_available"] = False
+    snap["can_retry"] = st in ("error", "failed", "cancelled", "expired") and bool(job.get("details_token"))
     return snap
 
 
@@ -354,6 +387,7 @@ def _persist_job_snapshot(job: dict) -> None:
     try:
         snap = _snapshot_job_status(job)
         snap["_updated_at"] = time.time()
+        snap["_owner_id"] = job["owner_id"]
         _JOB_STORE.save_snapshot(
             job["id"],
             job["owner_id"],
@@ -414,31 +448,7 @@ def _format_file_size(size_bytes):
 
 
 def _list_downloaded_files():
-    if IS_VERCEL:
-        return "Device Downloads", []
-    try:
-        folder = get_download_folder()
-    except (OSError, PermissionError):
-        return "Unavailable", []
-    items = []
-    try:
-        for entry in os.scandir(folder):
-            if not entry.is_file():
-                continue
-            if entry.name.endswith(".part") or entry.name.endswith(".meta.json") or entry.name.endswith(".tmp"):
-                continue
-            stat = entry.stat()
-            items.append({
-                "name": entry.name,
-                "size_bytes": stat.st_size,
-                "size_display": _format_file_size(stat.st_size),
-                "modified": datetime.fromtimestamp(stat.st_mtime).strftime("%b %d, %Y • %I:%M %p"),
-                "mtime": stat.st_mtime,
-            })
-        items.sort(key=lambda x: x["mtime"], reverse=True)
-    except OSError:
-        pass
-    return folder, items
+    return _STORAGE.location_label(), _STORAGE.list_files()
 
 
 # ============================================================
@@ -663,6 +673,7 @@ def health():
         "secret_key_configured": SECRET_KEY_CONFIGURED,
         "active_download_jobs": active_jobs,
         "job_store": _JOB_STORE.health(),
+        "storage": _STORAGE.health(),
         "cache": get_cache_stats(),
         "limits": {
             "search_per_min_per_ip": _RATE_LIMIT_SEARCH,
@@ -1236,6 +1247,8 @@ def run_download(job_id: str, target_data):
                 job["finished_at"] = time.time()
                 return
 
+            finished_iso = datetime.now(timezone.utc).isoformat()
+            expires_iso = datetime.fromtimestamp(time.time() + _JOB_RETENTION_SECONDS, tz=timezone.utc).isoformat()
             current_state = job_status.get("status")
             if current_state == "completed":
                 job_status.update({
@@ -1246,6 +1259,8 @@ def run_download(job_id: str, target_data):
                     "error": None,
                     "percentage": 100,
                     "eta": "00:00",
+                    "completed_at": finished_iso,
+                    "expires_at": expires_iso,
                     "message": job_status.get("message") or "Download completed",
                 })
             elif current_state not in ("error", "cancelled"):
@@ -1255,8 +1270,13 @@ def run_download(job_id: str, target_data):
                     "completed": False,
                     "cancelled": False,
                     "error": "Download did not complete.",
+                    "completed_at": finished_iso,
+                    "expires_at": expires_iso,
                     "message": "Download did not complete.",
                 })
+            else:
+                job_status.setdefault("completed_at", finished_iso)
+                job_status.setdefault("expires_at", expires_iso)
             job["finished_at"] = time.time()
 
     except Exception as e:
@@ -1322,12 +1342,16 @@ def _launch_download_job(owner_id: str, details_token: str, token_data: dict):
     job_status = _default_download_status(job_id=job_id)
     job_status.update({
         "status": "starting",
+        "display_status": "Processing",
         "running": True,
         "movie_name": getattr(restored, "movie_name", movie_name),
         "quality": getattr(restored, "quality", quality),
         "poster": poster,
         "details_url": url_for("movie_details", t=details_token),
         "mode": "Initializing...",
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "completed_at": "",
+        "expires_at": "",
         "message": "Starting turbo download...",
     })
 
@@ -1517,9 +1541,23 @@ def get_download_status():
     job_id = request.args.get("job_id", "").strip()
     if job_id:
         status_copy, code, err = _get_job_status_for_owner(job_id, owner_id)
-        if err:
-            return jsonify({"success": False, "error": err}), code
-        return jsonify(status_copy)
+        if not err:
+            return jsonify(status_copy)
+        # Fallback to shared JobStore when job is missing from local memory (multi-instance / post-restart)
+        if code == 404:
+            stored = _JOB_STORE.get_snapshot(job_id)
+            if stored:
+                if stored.get("_owner_id") and stored.get("_owner_id") != owner_id:
+                    return jsonify({"success": False, "error": "You do not have access to this download job."}), 403
+                stored.pop("_owner_id", None)
+                return jsonify(stored)
+            return jsonify({
+                "success": False,
+                "status": "expired",
+                "display_status": "Expired",
+                "error": "Download job not found or expired.",
+            }), 404
+        return jsonify({"success": False, "error": err}), code
     return jsonify(_get_owner_latest_status(owner_id))
 
 
@@ -1585,11 +1623,27 @@ def status():
 # DOWNLOADS MANAGER & FILE SERVING
 # ============================================================
 
+@app.route("/api/download_jobs")
+def api_download_jobs():
+    """Return owner's download jobs, stored files, and storage health for live UI refresh."""
+    owner_id = _get_owner_id()
+    folder, files = _list_downloaded_files()
+    owner_jobs = _get_owner_jobs(owner_id, limit=30)
+    return jsonify({
+        "success": True,
+        "jobs": owner_jobs,
+        "files": files,
+        "folder": folder,
+        "storage": _STORAGE.health(),
+        "environment": "vercel" if IS_VERCEL else "local",
+    })
+
+
 @app.route("/downloads")
 def downloads_page():
     folder, files = _list_downloaded_files()
     owner_id = _get_owner_id()
-    owner_jobs = _get_owner_jobs(owner_id, limit=15)
+    owner_jobs = _get_owner_jobs(owner_id, limit=30)
     active_status = next((j for j in owner_jobs if j.get("running")), None) or (
         owner_jobs[0] if owner_jobs else _default_download_status()
     )
@@ -1597,6 +1651,7 @@ def downloads_page():
         "downloads.html",
         files=files,
         folder=folder,
+        storage_info=_STORAGE.health(),
         active_status=active_status,
         jobs=owner_jobs,
         is_vercel=IS_VERCEL,
@@ -1605,73 +1660,68 @@ def downloads_page():
 
 @app.route("/download_file/<path:filename>")
 def download_file(filename):
-    if IS_VERCEL:
-        abort(404)
-    try:
-        folder = get_download_folder()
-    except (OSError, PermissionError):
-        abort(503)
-    safe_name = os.path.basename(filename)
-    if (
-        not safe_name
-        or safe_name != filename
-        or "\x00" in safe_name
-        or safe_name.endswith(".part")
-        or safe_name.endswith(".meta.json")
-        or safe_name.endswith(".tmp")
-    ):
+    wants_json = request.args.get("format") == "json" or _wants_json_error()
+    ok, safe_name = is_safe_filename(filename)
+    if not ok:
+        if wants_json:
+            return jsonify({"success": False, "error": "Invalid filename."}), 400
         abort(400)
 
-    folder_real = os.path.realpath(folder)
-    full_path = os.path.realpath(os.path.join(folder_real, safe_name))
-    if not full_path.startswith(folder_real + os.sep) or not os.path.isfile(full_path):
-        abort(404)
+    if _STORAGE.backend_name == "ephemeral":
+        if wants_json:
+            return jsonify({
+                "success": False,
+                "error": "Persistent cloud storage is not configured on this deployment.",
+                "file_available": False,
+            }), 503
+        return render_template(
+            "error.html",
+            code=503,
+            title="Cloud Storage Not Configured",
+            message="Files are delivered directly through your browser on Vercel because persistent server storage is not configured.",
+            is_vercel=IS_VERCEL,
+        ), 503
+
+    if _STORAGE.backend_name == "s3":
+        signed_url = _STORAGE.get_download_url(safe_name)
+        if not signed_url:
+            if wants_json:
+                return jsonify({"success": False, "error": "File is unavailable or expired.", "file_available": False}), 404
+            abort(404)
+        return redirect(signed_url, code=302)
+
+    full_path = _STORAGE.resolve_local_path(safe_name)
+    if not full_path or not os.path.isfile(full_path):
+        if wants_json:
+            return jsonify({
+                "success": False,
+                "error": "File not found or has expired from storage.",
+                "file_available": False,
+            }), 404
+        return render_template(
+            "error.html",
+            code=404,
+            title="File Unavailable",
+            message="This downloaded file is no longer available or has been deleted. Please search again to re-download it.",
+            is_vercel=IS_VERCEL,
+        ), 404
 
     return send_from_directory(
-        folder_real,
+        os.path.dirname(full_path),
         safe_name,
         as_attachment=True,
+        download_name=safe_name,
     )
 
 
 @app.route("/delete_file", methods=["POST"])
 def delete_file():
-    if IS_VERCEL:
-        return jsonify({"success": False, "error": "Not available in cloud mode."}), 404
-    payload = request.get_json(silent=True) or request.form
+    payload = request.get_json(silent=True) or request.form or {}
     filename = (payload.get("filename") or "").strip()
-    safe_name = os.path.basename(filename)
-
-    if (
-        not safe_name
-        or safe_name != filename
-        or "\x00" in safe_name
-        or safe_name.endswith(".part")
-        or safe_name.endswith(".meta.json")
-        or safe_name.endswith(".tmp")
-    ):
-        return jsonify({"success": False, "error": "Invalid filename"}), 400
-
-    try:
-        folder = get_download_folder()
-    except (OSError, PermissionError):
-        return jsonify({"success": False, "error": "Download storage is unavailable."}), 503
-
-    folder_real = os.path.realpath(folder)
-    full_path = os.path.realpath(os.path.join(folder_real, safe_name))
-
-    if not full_path.startswith(folder_real + os.sep):
-        return jsonify({"success": False, "error": "Invalid file path"}), 400
-
-    if not os.path.isfile(full_path):
-        return jsonify({"success": False, "error": "File not found"}), 404
-
-    try:
-        os.remove(full_path)
-        return jsonify({"success": True})
-    except OSError as e:
-        logger.warning("Failed to delete file '%s': %s", safe_name, e)
-        return jsonify({"success": False, "error": "Could not delete file."}), 500
+    ok, code, msg = _STORAGE.delete(filename)
+    if not ok:
+        return jsonify({"success": False, "error": msg}), code
+    return jsonify({"success": True, "message": msg})
 
 
 # ============================================================
