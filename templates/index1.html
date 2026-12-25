@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#0d0d0d">
+    <meta name="theme-color" content="#08090d">
     <title>INFOJOY — Select Quality | {{ movie }}</title>
     <meta name="description" content="Choose your preferred resolution and edition for {{ movie }} on INFOJOY — Infinity of Joy.">
     <meta name="robots" content="noindex, nofollow">
@@ -12,11 +12,12 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900;1,62..125,100..900&family=IBM+Plex+Mono:wght@400;500&family=Source+Sans+3:ital,wght@0,300..700;1,300..700&display=swap" rel="stylesheet">
 
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=62">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style1.css') }}?v=62">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=63">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style1.css') }}?v=63">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=63">
 </head>
 
 <body>
@@ -38,7 +39,7 @@
                 <div class="quality-header">
                     <span class="quality-badge">
                         <span class="badge-dot"></span>
-                        STEP 1 OF 2 • EDITION SELECTION
+                        Step 1 of 2 · Edition selection
                     </span>
 
                     <h1 class="movie-title-heading">{{ (details.get('Movie') if details else '') or movie }}</h1>
@@ -103,7 +104,9 @@
         </div>
     </main>
 
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=62" defer></script>
+    {% include "_download_dock.html" %}
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=63" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=63" defer></script>
     <script>
         (function () {
             const movieBox = document.getElementById("movie");
