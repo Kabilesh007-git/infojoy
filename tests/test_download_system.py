@@ -154,6 +154,102 @@ class TestDownloadSystem(unittest.TestCase):
             new_jid = r_retry.get_json()["job_id"]
             self.assertNotEqual(new_jid, jid)
 
+    def test_api_health_components_and_status(self):
+        r = self.client.get("/api/health")
+        self.assertEqual(r.status_code, 200)
+        data = r.get_json()
+        self.assertIn(data["overall_status"], ("online", "degraded", "unavailable"))
+        for comp in ("api", "search", "storage", "job_store"):
+            self.assertIn(comp, data["components"])
+            self.assertIn("status", data["components"][comp])
+        self.assertIn("warnings", data)
+
+    def test_api_suggestions_uses_real_cache_only(self):
+        import time as _t
+        import processing_unit
+
+        with processing_unit._CACHE_LOCK:
+            processing_unit._STAGE1_CACHE["cache-test-film"] = (
+                _t.time() + 120,
+                {
+                    "year": 2025,
+                    "link1": "/x/",
+                    "poster": "https://image.tmdb.org/t/p/w500/example.jpg",
+                    "bg_poster": None,
+                    "fallback_poster": None,
+                    "details": {"Movie": "Cache Test Film"},
+                    "qualities": [{"t": "720p", "h": "/720/"}],
+                },
+            )
+        try:
+            r = self.client.get("/api/suggestions?q=Cache%20Test&live=0")
+            self.assertEqual(r.status_code, 200)
+            data = r.get_json()
+            self.assertTrue(data["success"])
+            titles = [item["title"] for item in data["suggestions"]]
+            self.assertIn("Cache Test Film", titles)
+
+            r_empty = self.client.get("/api/suggestions?q=zzzznonexistent9999&live=0")
+            self.assertEqual(r_empty.status_code, 200)
+            self.assertEqual(r_empty.get_json()["suggestions"], [])
+        finally:
+            with processing_unit._CACHE_LOCK:
+                processing_unit._STAGE1_CACHE.pop("cache-test-film", None)
+
+    def test_status_endpoint_job_store_fallback_and_403(self):
+        jid = "c" * 32
+        web._JOB_STORE.save_snapshot(
+            jid,
+            "different-user-id",
+            {"job_id": jid, "status": "completed", "display_status": "Completed", "_owner_id": "different-user-id"},
+            ttl=120,
+        )
+        r_403 = self.client.get(f"/status?job_id={jid}")
+        self.assertEqual(r_403.status_code, 403)
+        self.assertFalse(r_403.get_json()["success"])
+
+        r_404 = self.client.get(f"/status?job_id={'d' * 32}")
+        self.assertEqual(r_404.status_code, 404)
+        self.assertEqual(r_404.get_json()["status"], "expired")
+
+    def test_web_stream_chunk_structured_403_session_expired(self):
+        r = self.client.get("/web_stream_chunk?t=invalid-token&probe=1")
+        self.assertEqual(r.status_code, 403)
+        data = r.get_json()
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["error_code"], "session_expired")
+        self.assertEqual(data["source"], "infojoy_auth")
+
+    def test_duplicate_download_request_reuses_active_job(self):
+        token = web._serialize_details(
+            movie="Dedup Film",
+            quality="1080p",
+            poster=None,
+            bg_poster=None,
+            details={"Movie": "Dedup Film"},
+            final_link="https://example.com/dedup-movie.mp4",
+            qualities=["1080p"],
+        )
+        hold_ev = threading.Event()
+
+        def _slow_dl(self_dl, status_data, lock, cancel_event=None):
+            with lock:
+                status_data.update({"status": "downloading", "running": True, "percentage": 10.0, "movie_name": "Dedup Film"})
+            hold_ev.wait(timeout=2.0)
+            with lock:
+                status_data.update({"status": "cancelled", "running": False, "cancelled": True, "percentage": 0})
+
+        with (
+            patch.object(web, "IS_VERCEL", False),
+            patch.object(web.MovieDownloader, "download", _slow_dl),
+        ):
+            r1 = self.client.post("/start_download", json={"details_token": token})
+            r2 = self.client.post("/start_download", json={"details_token": token})
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(r2.status_code, 200)
+            self.assertEqual(r1.get_json()["job_id"], r2.get_json()["job_id"])
+            hold_ev.set()
+
 
 if __name__ == "__main__":
     unittest.main()

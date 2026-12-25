@@ -121,15 +121,15 @@ button {
     }
 }
 
-/* AMBIENT GLOWS */
+/* AMBIENT DEPTH (subtle & restrained) */
 
 .ambient {
     position: fixed;
-    width: 440px;
-    height: 440px;
+    width: 420px;
+    height: 420px;
     border-radius: 50%;
-    filter: blur(145px);
-    opacity: 0.14;
+    filter: blur(165px);
+    opacity: 0.08;
     pointer-events: none;
     z-index: -1;
     will-change: auto;
@@ -458,6 +458,193 @@ button {
 .secondary-button:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.11);
     transform: translateY(-2px);
+}
+
+.primary-button:active:not(:disabled),
+.secondary-button:active:not(:disabled) {
+    transform: translateY(0) scale(0.98);
+}
+
+/* LIVE SYSTEM STATUS INDICATOR */
+
+.status-widget {
+    position: relative;
+}
+
+.status-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 11px;
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    transition: border-color 0.2s ease, background 0.2s ease, transform 0.15s ease;
+    white-space: nowrap;
+}
+
+.status-trigger:hover {
+    background: var(--bg-card);
+    border-color: var(--border-bright);
+    color: var(--text-primary);
+}
+
+.status-trigger:active {
+    transform: scale(0.97);
+}
+
+.status-indicator-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    flex-shrink: 0;
+}
+
+.status-trigger.state-online .status-indicator-dot {
+    background: var(--accent-emerald);
+}
+
+.status-trigger.state-connecting .status-indicator-dot {
+    background: var(--accent-cyan);
+}
+
+.status-trigger.state-degraded .status-indicator-dot {
+    background: var(--accent-gold);
+}
+
+.status-trigger.state-unavailable .status-indicator-dot {
+    background: var(--accent-rose);
+}
+
+.status-popover {
+    position: absolute;
+    top: calc(100% + 10px);
+    right: 0;
+    width: 280px;
+    padding: 14px 16px;
+    border-radius: 14px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-bright);
+    box-shadow: var(--shadow-lg);
+    z-index: 250;
+}
+
+.status-popover-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: 13px;
+}
+
+.status-popover-env {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--bg-card);
+}
+
+.status-component-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12px;
+}
+
+.status-component-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--text-secondary);
+}
+
+.status-val {
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.status-val.is-online { color: #6ee7b7; }
+.status-val.is-connecting { color: var(--accent-cyan); }
+.status-val.is-degraded { color: #fde68a; }
+.status-val.is-unavailable { color: #fda4af; }
+
+.status-popover-note {
+    margin-top: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(245, 196, 81, 0.1);
+    color: #fde68a;
+    font-size: 11px;
+    line-height: 1.45;
+}
+
+.status-popover-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.status-refresh-btn {
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 7px;
+    transition: background 0.15s ease;
+}
+
+.status-refresh-btn:hover {
+    background: #3a3a3a;
+}
+
+/* SKELETON SHIMMER */
+
+.skeleton-line {
+    height: 12px;
+    border-radius: 6px;
+    background: linear-gradient(90deg, #1a1a1a 25%, #2b2b2b 50%, #1a1a1a 75%);
+    background-size: 200% 100%;
+    animation: skeletonPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes skeletonPulse {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+}
+
+/* ENTRANCE TRANSITION */
+
+@keyframes softEnter {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.hero-content {
+    animation: softEnter 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* SPINNER */

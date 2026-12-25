@@ -131,6 +131,35 @@ def get_cache_stats():
     }
 
 
+def get_cached_titles(query="", limit=6):
+    """Return real movie titles currently cached in Stage 1 matching query."""
+    needle = str(query or "").strip().lower()
+    now = time.time()
+    results = []
+    seen = set()
+    with _CACHE_LOCK:
+        for key, (expires_at, value) in reversed(list(_STAGE1_CACHE.items())):
+            if now >= expires_at or value is _MISS or not isinstance(value, dict):
+                continue
+            details = value.get("details") or {}
+            title = str(details.get("Movie") or key).strip()
+            norm = title.lower()
+            if not title or norm in seen:
+                continue
+            if needle and needle not in norm and needle not in str(key).lower():
+                continue
+            seen.add(norm)
+            results.append({
+                "title": title,
+                "year": value.get("year") or "",
+                "poster": value.get("poster") or value.get("fallback_poster") or "",
+                "source": "cache",
+            })
+            if len(results) >= max(1, int(limit)):
+                break
+    return results
+
+
 def _acquire_singleflight(flight_key, wait_timeout=25.0):
     """Coordinate concurrent identical lookups so only one thread hits upstream."""
     with _INFLIGHT_LOCK:

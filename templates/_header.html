@@ -23,6 +23,38 @@
                     </svg>
                     <span>Downloads</span>
                 </a>
+                <div class="status-widget" id="systemStatusWidget">
+                    <button
+                        type="button"
+                        class="status-trigger state-connecting"
+                        id="systemStatusBtn"
+                        aria-haspopup="dialog"
+                        aria-expanded="false"
+                        aria-controls="systemStatusPopover"
+                        title="Check live system status"
+                    >
+                        <span class="status-indicator-dot" aria-hidden="true"></span>
+                        <span class="status-indicator-text" id="systemStatusText">Connecting</span>
+                    </button>
+                    <div class="status-popover" id="systemStatusPopover" role="dialog" aria-label="System health details" hidden>
+                        <div class="status-popover-head">
+                            <strong>System Status</strong>
+                            <span class="status-popover-env" id="statusEnvLabel">Checking...</span>
+                        </div>
+                        <ul class="status-component-list" id="statusComponentList">
+                            <li><span>Connection</span><strong id="statusConnVal">Checking</strong></li>
+                            <li><span>API Server</span><strong id="statusApiVal">Checking</strong></li>
+                            <li><span>Search Service</span><strong id="statusSearchVal">Checking</strong></li>
+                            <li><span>Storage</span><strong id="statusStorageVal">Checking</strong></li>
+                            <li><span>Job Store</span><strong id="statusJobStoreVal">Checking</strong></li>
+                        </ul>
+                        <p class="status-popover-note" id="statusWarningNote" hidden></p>
+                        <div class="status-popover-foot">
+                            <span id="statusCheckedAt">Checking live health...</span>
+                            <button type="button" class="status-refresh-btn" id="statusRefreshBtn">Refresh</button>
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <button type="button" class="menu-button" id="menuButton" aria-label="Open menu" aria-expanded="false" aria-controls="sideMenu">

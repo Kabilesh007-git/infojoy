@@ -58,7 +58,8 @@ logger = logging.getLogger("infojoy.web")
 
 from downloader import MovieDownloader, get_download_folder
 from job_store import create_job_store
-from processing_unit import get_cache_stats, rg
+from processing_unit import get_cache_stats, get_cached_titles, rg
+from extract import ExtractBG
 from security import safe_session_request, validate_safe_url
 from storage import create_storage_backend, is_safe_filename
 
@@ -403,7 +404,30 @@ def _get_owner_jobs(owner_id: str, limit: int = 20) -> list[dict]:
         _prune_finished_jobs_locked()
         owned = [j for j in _download_jobs.values() if j["owner_id"] == owner_id]
     owned.sort(key=lambda j: j["created_at"], reverse=True)
-    return [_snapshot_job_status(j) for j in owned[:limit]]
+    snaps = [_snapshot_job_status(j) for j in owned[:limit]]
+    seen_ids = {s.get("job_id") for s in snaps if s.get("job_id")}
+
+    # Merge any snapshots persisted in shared JobStore (e.g., across restarts or workers)
+    if len(snaps) < limit:
+        try:
+            stored_list = _JOB_STORE.list_owner_snapshots(owner_id, limit=limit)
+            for stored in stored_list:
+                jid = stored.get("job_id")
+                if not jid or jid in seen_ids:
+                    continue
+                if stored.get("_owner_id") and stored.get("_owner_id") != owner_id:
+                    continue
+                item = dict(stored)
+                item.pop("_owner_id", None)
+                item.setdefault("display_status", _display_status_for(item.get("status")))
+                snaps.append(item)
+                seen_ids.add(jid)
+                if len(snaps) >= limit:
+                    break
+        except Exception as exc:
+            logger.debug("JobStore owner merge skipped: %s", exc)
+
+    return snaps[:limit]
 
 
 def _get_owner_latest_status(owner_id: str, movie_key: str = None) -> dict:
@@ -613,7 +637,19 @@ def apply_perf_and_security_headers(response):
 # ============================================================
 
 def _wants_json_error() -> bool:
-    if request.path in ("/select_quality", "/start_download", "/cancel_download", "/retry_download", "/download_status", "/status", "/delete_file", "/web_stream_chunk"):
+    if request.path in (
+        "/select_quality",
+        "/start_download",
+        "/cancel_download",
+        "/retry_download",
+        "/download_status",
+        "/status",
+        "/delete_file",
+        "/web_stream_chunk",
+        "/api/suggestions",
+        "/api/health",
+        "/api/download_jobs",
+    ):
         return True
     best = request.accept_mimetypes.best_match(["application/json", "text/html"])
     return best == "application/json" and request.accept_mimetypes[best] > request.accept_mimetypes["text/html"]
@@ -664,23 +700,123 @@ def handle_500(err):
 # ============================================================
 
 @app.route("/health")
+@app.route("/api/health")
 def health():
     with _jobs_registry_lock:
         active_jobs = _count_active_jobs_locked()
+
+    job_store_health = _JOB_STORE.health()
+    storage_health = _STORAGE.health()
+    cache_stats = get_cache_stats()
+
+    warnings_list = []
+    if not SECRET_KEY_CONFIGURED:
+        warnings_list.append("FLASK_SECRET_KEY is not configured; sessions and signed tokens use an ephemeral key.")
+    if not storage_health.get("persistent"):
+        warnings_list.append("Persistent server storage is not configured; downloads are delivered directly to the browser.")
+    if not job_store_health.get("ok"):
+        warnings_list.append("Shared job store reported an error.")
+    if not storage_health.get("ok"):
+        warnings_list.append("Storage backend is unavailable.")
+
+    api_status = "online"
+    search_status = "online"
+    storage_status = "online" if (storage_health.get("ok") and storage_health.get("persistent")) else ("degraded" if storage_health.get("ok") else "unavailable")
+    job_store_status = "online" if job_store_health.get("ok") else "unavailable"
+
+    if not job_store_health.get("ok") or not storage_health.get("ok"):
+        overall_status = "unavailable"
+    elif (IS_VERCEL and not SECRET_KEY_CONFIGURED) or not storage_health.get("persistent"):
+        overall_status = "degraded"
+    else:
+        overall_status = "online"
+
     return jsonify({
         "status": "ok",
+        "overall_status": overall_status,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
         "environment": "vercel" if IS_VERCEL else "local",
         "secret_key_configured": SECRET_KEY_CONFIGURED,
         "active_download_jobs": active_jobs,
-        "job_store": _JOB_STORE.health(),
-        "storage": _STORAGE.health(),
-        "cache": get_cache_stats(),
+        "components": {
+            "api": {"status": api_status, "label": "API Server"},
+            "search": {
+                "status": search_status,
+                "label": "Search Service",
+                "cached_titles": cache_stats.get("stage1_entries", 0),
+                "hit_rate_pct": cache_stats.get("hit_rate_pct", 0.0),
+            },
+            "storage": {
+                "status": storage_status,
+                "label": "Storage",
+                "backend": storage_health.get("backend", "unknown"),
+                "persistent": bool(storage_health.get("persistent")),
+            },
+            "job_store": {
+                "status": job_store_status,
+                "label": "Job Store",
+                "backend": job_store_health.get("backend", "unknown"),
+            },
+        },
+        "warnings": warnings_list,
+        "job_store": job_store_health,
+        "storage": storage_health,
+        "cache": cache_stats,
         "limits": {
             "search_per_min_per_ip": _RATE_LIMIT_SEARCH,
             "proxy_per_min_per_ip": _RATE_LIMIT_PROXY,
             "max_proxy_concurrency": _MAX_PROXY_CONCURRENCY,
             "max_concurrent_downloads": _MAX_CONCURRENT_DOWNLOADS,
         },
+    })
+
+
+@app.route("/api/suggestions")
+def api_suggestions():
+    """Return real search suggestions from backend cache and live TMDB search (no fabricated data)."""
+    allowed, retry_after = _check_rate_limit("search", _RATE_LIMIT_SEARCH * 2)
+    if not allowed:
+        resp = jsonify({"success": False, "suggestions": [], "error": "Too many suggestion requests."})
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
+
+    query = _clean_query_text(request.args.get("q", ""), max_len=80)
+    if len(query) < 2:
+        return jsonify({
+            "success": True,
+            "query": query,
+            "suggestions": get_cached_titles("", limit=5),
+        })
+
+    suggestions = get_cached_titles(query, limit=6)
+    seen = {s["title"].lower() for s in suggestions if s.get("title")}
+
+    # Query TMDB search cache / live TMDB only if we have fewer than 6 cached results
+    if len(suggestions) < 6 and request.args.get("live", "1") != "0":
+        try:
+            extractor = ExtractBG(query)
+            cards = extractor.prefetch_search() or []
+            for card in cards:
+                titles = card.get("titles") or []
+                title = str(titles[0]).strip() if titles else ""
+                if not title or title.lower() in seen:
+                    continue
+                seen.add(title.lower())
+                suggestions.append({
+                    "title": title,
+                    "year": card.get("year") or "",
+                    "poster": card.get("poster") or "",
+                    "source": "tmdb",
+                })
+                if len(suggestions) >= 6:
+                    break
+        except Exception as exc:
+            logger.debug("Live suggestion lookup failed for '%s': %s", query, exc)
+
+    return jsonify({
+        "success": True,
+        "query": query,
+        "suggestions": suggestions[:6],
     })
 
 
@@ -826,11 +962,21 @@ def web_stream_chunk():
     token = request.args.get("t", "").strip()
     token_data = _decode_state(token, expected_kind="details") if token else None
     if not token_data or not token_data.get("l"):
-        return jsonify({"ok": False, "error": "Invalid or expired download session."}), 403
+        return jsonify({
+            "ok": False,
+            "error_code": "session_expired",
+            "source": "infojoy_auth",
+            "error": "Your download session has expired or is invalid. Please search for the movie again to refresh the link.",
+        }), 403
 
     target_url = str(token_data["l"]).strip()
     if not _is_safe_proxy_url(target_url):
-        return jsonify({"ok": False, "error": "Unsupported media host."}), 403
+        return jsonify({
+            "ok": False,
+            "error_code": "ssrf_blocked",
+            "source": "infojoy_security",
+            "error": "This media host is blocked by security policy.",
+        }), 403
 
     if not _PROXY_GATE.acquire(timeout=8):
         return jsonify({"ok": False, "error": "Server proxy is busy. Please retry shortly."}), 503
@@ -849,6 +995,23 @@ def web_stream_chunk():
                     timeout=(8, 12),
                 )
                 with resp:
+                    if resp.status_code == 403:
+                        return jsonify({
+                            "ok": False,
+                            "status": 403,
+                            "error_code": "upstream_403",
+                            "source": "upstream_media",
+                            "error": "The media provider denied access (HTTP 403). Search again to refresh the link.",
+                        }), 502
+                    if resp.status_code == 404:
+                        return jsonify({
+                            "ok": False,
+                            "status": 404,
+                            "error_code": "upstream_404",
+                            "source": "upstream_media",
+                            "error": "The media file was not found on the provider (HTTP 404).",
+                        }), 502
+
                     content_type = (resp.headers.get("Content-Type") or "").lower()
                     if "text/html" in content_type:
                         return jsonify({
@@ -919,7 +1082,29 @@ def web_stream_chunk():
         if upstream.status_code not in (200, 206):
             status_code = upstream.status_code
             upstream.close()
-            return jsonify({"ok": False, "error": f"Media server returned HTTP {status_code}"}), 502
+            if status_code == 403:
+                return jsonify({
+                    "ok": False,
+                    "error_code": "upstream_403",
+                    "source": "upstream_media",
+                    "upstream_status": 403,
+                    "error": "The media provider denied access (HTTP 403). The link may have expired — search again for a fresh link.",
+                }), 502
+            if status_code == 404:
+                return jsonify({
+                    "ok": False,
+                    "error_code": "upstream_404",
+                    "source": "upstream_media",
+                    "upstream_status": 404,
+                    "error": "The media file was not found on the provider (HTTP 404). It may have been removed or moved.",
+                }), 502
+            return jsonify({
+                "ok": False,
+                "error_code": f"upstream_{status_code}",
+                "source": "upstream_media",
+                "upstream_status": status_code,
+                "error": f"Media server returned HTTP {status_code}.",
+            }), 502
 
         content_type = (upstream.headers.get("Content-Type") or "video/mp4").strip()
         if "text/html" in content_type.lower():
@@ -1357,6 +1542,14 @@ def _launch_download_job(owner_id: str, details_token: str, token_data: dict):
 
     with _jobs_registry_lock:
         _prune_finished_jobs_locked()
+        # Prevent duplicate active jobs for the same user + movie + quality
+        movie_key = _movie_job_key(movie_name, quality)
+        for existing_id, existing_job in _download_jobs.items():
+            if existing_job["owner_id"] == owner_id and existing_job.get("movie_key") == movie_key:
+                with existing_job["lock"]:
+                    if existing_job["status"].get("running"):
+                        return existing_id, 200, None
+
         if _count_active_jobs_locked() >= _MAX_CONCURRENT_DOWNLOADS:
             return None, 429, "Server download capacity reached. Please try again shortly."
 
@@ -1368,7 +1561,7 @@ def _launch_download_job(owner_id: str, details_token: str, token_data: dict):
             "cancel_event": cancel_event,
             "downloader": None,
             "details_token": details_token,
-            "movie_key": _movie_job_key(movie_name, quality),
+            "movie_key": movie_key,
             "qualities": qualities,
             "created_at": time.time(),
             "finished_at": None,
@@ -1572,8 +1765,24 @@ def status():
     if job_id:
         job, code, err = _get_job_for_owner(job_id, owner_id)
         if err:
-            return jsonify({"success": False, "error": err}), code
-        current_status = _snapshot_job_status(job)
+            if code == 404:
+                stored = _JOB_STORE.get_snapshot(job_id)
+                if stored:
+                    if stored.get("_owner_id") and stored.get("_owner_id") != owner_id:
+                        return jsonify({"success": False, "error": "You do not have access to this download job."}), 403
+                    current_status = dict(stored)
+                    current_status.pop("_owner_id", None)
+                else:
+                    return jsonify({
+                        "success": False,
+                        "status": "expired",
+                        "display_status": "Expired",
+                        "error": "Download job not found or expired.",
+                    }), 404
+            else:
+                return jsonify({"success": False, "error": err}), code
+        else:
+            current_status = _snapshot_job_status(job)
     else:
         current_status = _get_owner_latest_status(owner_id)
         resolved_jid = current_status.get("job_id")

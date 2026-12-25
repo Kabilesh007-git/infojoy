@@ -84,8 +84,8 @@
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=60">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=60">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=62">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=62">
 </head>
 
 <body>
@@ -149,6 +149,7 @@
                             </svg>
                         </button>
                     </div>
+                    <div class="search-suggestions" id="searchSuggestions" role="listbox" aria-label="Search suggestions" hidden></div>
                 </form>
 
                 <div class="recent-searches" id="recentSearches" aria-label="Recent searches" style="display:none;">
@@ -421,7 +422,7 @@
     <!-- TOAST -->
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=60" defer></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=62" defer></script>
     <script>
         (function () {
             const movieForm = document.getElementById("movieForm");
@@ -570,6 +571,148 @@
             movieInput.addEventListener("input", function () {
                 message.textContent = "";
                 message.classList.remove("visible");
+                scheduleSuggestions(this.value);
+            });
+
+            /* Live backend search suggestions (/api/suggestions) */
+            const suggestionsEl = document.getElementById("searchSuggestions");
+            let suggestTimer = null;
+            let suggestController = null;
+            let activeSuggestionIdx = -1;
+            let currentSuggestions = [];
+
+            function escapeHtml(str) {
+                return String(str || "")
+                    .replace(/&/g, "&amp;")
+                    .replace(/</g, "&lt;")
+                    .replace(/>/g, "&gt;")
+                    .replace(/"/g, "&quot;")
+                    .replace(/'/g, "&#39;");
+            }
+
+            function hideSuggestions() {
+                if (!suggestionsEl) return;
+                suggestionsEl.hidden = true;
+                suggestionsEl.innerHTML = "";
+                activeSuggestionIdx = -1;
+                currentSuggestions = [];
+            }
+
+            function renderSuggestionsLoading() {
+                if (!suggestionsEl) return;
+                suggestionsEl.hidden = false;
+                suggestionsEl.innerHTML = `
+                    <div class="suggestion-loading" aria-live="polite">
+                        <div class="skeleton-line" style="width: 65%;"></div>
+                        <div class="skeleton-line" style="width: 45%;"></div>
+                    </div>
+                `;
+            }
+
+            function renderSuggestions(items, query) {
+                if (!suggestionsEl) return;
+                currentSuggestions = Array.isArray(items) ? items : [];
+                activeSuggestionIdx = -1;
+                if (!currentSuggestions.length) {
+                    suggestionsEl.hidden = false;
+                    suggestionsEl.innerHTML = `<div class="suggestion-empty">No live suggestions for "${escapeHtml(query)}". Press Enter to search full catalog.</div>`;
+                    return;
+                }
+                suggestionsEl.hidden = false;
+                suggestionsEl.innerHTML = currentSuggestions.map((item, idx) => {
+                    const posterHtml = item.poster
+                        ? `<img src="${escapeHtml(item.poster)}" alt="" class="suggestion-thumb" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';">`
+                        : `<span class="suggestion-thumb-fallback" aria-hidden="true">HD</span>`;
+                    const sourceLabel = item.source === "cache" ? "Cached" : "TMDB";
+                    return `
+                        <button type="button" class="suggestion-item" role="option" data-idx="${idx}" aria-selected="false">
+                            ${posterHtml}
+                            <span class="suggestion-copy">
+                                <strong>${escapeHtml(item.title)}</strong>
+                                <span>${escapeHtml(item.year ? String(item.year) + " • " : "")}${sourceLabel}</span>
+                            </span>
+                        </button>
+                    `;
+                }).join("");
+
+                suggestionsEl.querySelectorAll(".suggestion-item").forEach(btn => {
+                    btn.addEventListener("click", function () {
+                        const idx = Number(this.dataset.idx);
+                        const chosen = currentSuggestions[idx];
+                        if (!chosen) return;
+                        movieInput.value = chosen.title;
+                        hideSuggestions();
+                        startSearchSubmit(chosen.title);
+                    });
+                });
+            }
+
+            function scheduleSuggestions(raw) {
+                clearTimeout(suggestTimer);
+                if (suggestController) {
+                    suggestController.abort();
+                    suggestController = null;
+                }
+                const q = (raw || "").trim();
+                if (q.length < 2) {
+                    hideSuggestions();
+                    return;
+                }
+                suggestTimer = setTimeout(async () => {
+                    renderSuggestionsLoading();
+                    suggestController = typeof AbortController === "function" ? new AbortController() : null;
+                    try {
+                        const resp = await fetch(`/api/suggestions?q=${encodeURIComponent(q)}`, {
+                            cache: "no-store",
+                            signal: suggestController ? suggestController.signal : undefined
+                        });
+                        if (!resp.ok) {
+                            hideSuggestions();
+                            return;
+                        }
+                        const data = await resp.json();
+                        if (movieInput.value.trim() !== q) return;
+                        renderSuggestions(data.suggestions || [], q);
+                    } catch (err) {
+                        if (err && err.name === "AbortError") return;
+                        hideSuggestions();
+                    } finally {
+                        suggestController = null;
+                    }
+                }, 220);
+            }
+
+            movieInput.addEventListener("keydown", function (event) {
+                if (!suggestionsEl || suggestionsEl.hidden || !currentSuggestions.length) return;
+                const buttons = Array.from(suggestionsEl.querySelectorAll(".suggestion-item"));
+                if (!buttons.length) return;
+                if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    activeSuggestionIdx = (activeSuggestionIdx + 1) % buttons.length;
+                } else if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    activeSuggestionIdx = (activeSuggestionIdx - 1 + buttons.length) % buttons.length;
+                } else if (event.key === "Escape") {
+                    hideSuggestions();
+                    return;
+                } else if (event.key === "Enter" && activeSuggestionIdx >= 0) {
+                    event.preventDefault();
+                    buttons[activeSuggestionIdx].click();
+                    return;
+                } else {
+                    return;
+                }
+                buttons.forEach((b, i) => {
+                    const isActive = i === activeSuggestionIdx;
+                    b.classList.toggle("is-active", isActive);
+                    b.setAttribute("aria-selected", String(isActive));
+                });
+            });
+
+            document.addEventListener("click", function (event) {
+                if (suggestionsEl && !suggestionsEl.hidden && !movieForm.contains(event.target)) {
+                    hideSuggestions();
+                }
             });
 
             document.querySelectorAll(".movie-select").forEach(button => {

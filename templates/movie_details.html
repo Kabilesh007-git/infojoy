@@ -15,8 +15,8 @@
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=60">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style3.css') }}?v=60">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=62">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style3.css') }}?v=62">
 </head>
 
 <body>
@@ -287,7 +287,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=60" defer></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=62" defer></script>
     <script>
         const IS_VERCEL = {{ 'true' if is_vercel else 'false' }};
         const MOVIE_DOWNLOAD_URL = {{ (link or '') | tojson }};
@@ -1165,6 +1165,8 @@
             return document.hidden ? 2500 : 750;
         }
 
+        let statusRetryCount = 0;
+
         async function checkStatus() {
             if (!polling) return;
             clearTimeout(timer);
@@ -1174,18 +1176,45 @@
                     ? `/download_status?job_id=${encodeURIComponent(currentJobId)}`
                     : "/download_status";
                 const response = await fetch(url, { cache: "no-store" });
-                const data = await response.json();
+                const data = await response.json().catch(() => ({}));
+                if (response.status === 403 || response.status === 404 || response.status === 410) {
+                    polling = false;
+                    cancelling = false;
+                    elements.progress.classList.remove("is-active");
+                    elements.downloadBtn.disabled = false;
+                    elements.downloadBtn.innerHTML = defaultBtnHTML;
+                    elements.cancelBtn.style.display = "none";
+                    const errMsg = data.error || (
+                        response.status === 403
+                            ? "Access denied for this download session. Please search again."
+                            : "Download job expired or was not found. Please start again."
+                    );
+                    setFeedback(errMsg, "error");
+                    elements.title.textContent = response.status === 403 ? "Session access denied" : "Download expired";
+                    return;
+                }
                 if (!response.ok) {
                     throw new Error(data.error || "Status check failed");
                 }
+                statusRetryCount = 0;
                 const state = applyStatusUI(data);
 
                 if (state === "active" && polling) {
                     timer = setTimeout(checkStatus, nextPollDelay());
                 }
             } catch (error) {
+                statusRetryCount++;
+                if (statusRetryCount >= 5) {
+                    polling = false;
+                    elements.progress.classList.remove("is-active");
+                    elements.downloadBtn.disabled = false;
+                    elements.downloadBtn.innerHTML = defaultBtnHTML;
+                    elements.cancelBtn.style.display = "none";
+                    setFeedback("Lost connection to status server. Refresh or retry the download.", "error");
+                    return;
+                }
                 if (polling) {
-                    timer = setTimeout(checkStatus, 1800);
+                    timer = setTimeout(checkStatus, Math.min(5000, 1500 * statusRetryCount));
                 }
             }
         }
