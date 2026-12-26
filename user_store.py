@@ -7,6 +7,8 @@ import re
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
+from typing import Iterator
 from typing import Any, Optional
 
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -26,11 +28,24 @@ class UserStore:
             os.makedirs(parent, exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Yield a connection that is committed/rolled back and always closed.
+
+        ``sqlite3.Connection`` as a context manager only commits; it does not
+        close, which leaks handles and locks the DB file on Windows.
+        """
         conn = sqlite3.connect(self.db_path, timeout=10, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:

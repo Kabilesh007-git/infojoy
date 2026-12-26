@@ -22,7 +22,7 @@ from user_store import UserStore
 
 class TransformationBase(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         db_path = os.path.join(self._tmp.name, "test_users.db")
         self._orig_store = web._USER_STORE
         web._USER_STORE = UserStore(db_path)
