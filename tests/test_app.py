@@ -73,6 +73,10 @@ class TestApplicationAndSEO(unittest.TestCase):
             locs,
             [
                 "https://infojoy.vercel.app/",
+                "https://infojoy.vercel.app/movies",
+                "https://infojoy.vercel.app/series",
+                "https://infojoy.vercel.app/discover",
+                "https://infojoy.vercel.app/search",
                 "https://infojoy.vercel.app/features",
                 "https://infojoy.vercel.app/about",
             ],

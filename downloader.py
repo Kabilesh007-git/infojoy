@@ -12,11 +12,15 @@ from urllib.parse import urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
+import urllib3.exceptions
 
 from security import assert_safe_url, safe_session_request
 
 logger = logging.getLogger("infojoy.downloader")
 _FINALIZE_LOCK = threading.Lock()
+_FOLDER_CACHE_LOCK = threading.Lock()
+_FOLDER_CACHE: dict[tuple[str, bool], tuple[float, str]] = {}
+_FOLDER_CACHE_TTL = 30.0
 
 
 class _RangeNotSupportedError(Exception):
@@ -29,11 +33,17 @@ class _DownloadCancelledError(Exception):
 
 def get_download_folder():
     """Return a writable INFOJOY download directory with safe fallbacks."""
-    custom_dir = os.getenv("INFOJOY_DOWNLOAD_DIR")
+    custom_dir = os.getenv("INFOJOY_DOWNLOAD_DIR") or ""
     is_vercel = (
         os.getenv("VERCEL") == "1"
         or os.getenv("VERCEL_ENV") is not None
     )
+    cache_key = (custom_dir, is_vercel)
+    now = time.monotonic()
+    with _FOLDER_CACHE_LOCK:
+        cached = _FOLDER_CACHE.get(cache_key)
+        if cached and now < cached[0] and os.path.isdir(cached[1]):
+            return cached[1]
 
     candidates = []
     if custom_dir:
@@ -52,6 +62,8 @@ def get_download_folder():
             with open(test_probe, "wb") as f:
                 f.write(b"")
             os.remove(test_probe)
+            with _FOLDER_CACHE_LOCK:
+                _FOLDER_CACHE[cache_key] = (now + _FOLDER_CACHE_TTL, folder)
             return folder
         except OSError:
             continue
@@ -62,15 +74,16 @@ def get_download_folder():
 class MovieDownloader:
     """Adaptive multi-connection movie downloader with resume, integrity checks, and fast cancel."""
 
-    DEFAULT_WORKERS = int(os.getenv("INFOJOY_DOWNLOAD_WORKERS", "8") or "8")
-    READ_CHUNK_SIZE = 256 * 1024           # 256 KB network read for high throughput + fast cancel
-    WRITE_BUFFER_SIZE = 2 * 1024 * 1024    # 2 MB buffered disk writes
+    DEFAULT_WORKERS = int(os.getenv("INFOJOY_DOWNLOAD_WORKERS", "12") or "12")
+    READ_CHUNK_SIZE = 512 * 1024           # 512 KB network read for high throughput (>3 MB/s) + fast cancel
+    WRITE_BUFFER_SIZE = 4 * 1024 * 1024    # 4 MB buffered disk writes
     MIN_MULTIPART_SIZE = 2 * 1024 * 1024   # 2 MB threshold for parallel ranges
     SEGMENT_TARGET_SIZE = 4 * 1024 * 1024  # Default target; scaled adaptively by file size
-    MAX_SEGMENTS = 192                     # Dynamic work-stealing queue cap
+    MAX_SEGMENTS = 256                     # Dynamic work-stealing queue cap
     PROGRESS_FLUSH_BYTES = 512 * 1024      # Batch lock updates every 512 KB
     META_SAVE_INTERVAL = 0.75              # Throttle resume meta disk writes to avoid NTFS/fsync stalls
     STATUS_INTERVAL = 0.2                  # Smooth live progress updates
+    SPEED_TARGET_MBPS = 3.0                # Sustained throughput target (MB/s)
 
     def __init__(self, movie_data, max_workers=DEFAULT_WORKERS, owner_id=None, job_id=None):
         self.data = movie_data
@@ -98,9 +111,15 @@ class MovieDownloader:
 
         self.folder = get_download_folder()
 
-        filename = self.movie_name
-        if self.quality and self.quality.lower() not in filename.lower():
-            filename = f"{filename} ({self.quality})"
+        explicit_filename = str(getattr(movie_data, "filename", "") or "").strip()
+        if explicit_filename:
+            filename = explicit_filename
+            if filename.lower().endswith(".mp4"):
+                filename = filename[:-4]
+        else:
+            filename = self.movie_name
+            if self.quality and self.quality.lower() not in filename.lower():
+                filename = f"{filename} ({self.quality})"
 
         for char in '<>:"/\\|?*':
             filename = filename.replace(char, "_")
@@ -135,8 +154,8 @@ class MovieDownloader:
     def _create_session():
         session = requests.Session()
         adapter = HTTPAdapter(
-            pool_connections=12,
-            pool_maxsize=12,
+            pool_connections=16,
+            pool_maxsize=16,
             max_retries=0,
         )
         session.mount("http://", adapter)
@@ -310,7 +329,8 @@ class MovieDownloader:
                 timeout=(5, 8),
                 cancel_check=cancel_check,
             )
-            with head_resp:
+            self._register_response(head_resp)
+            try:
                 final_url = head_resp.url or self.url
                 content_type = (head_resp.headers.get("Content-Type") or "").lower()
                 etag = (head_resp.headers.get("ETag") or "").strip()
@@ -322,6 +342,9 @@ class MovieDownloader:
                         total_size = int(cl.strip())
                     accept_ranges = (head_resp.headers.get("Accept-Ranges") or "").lower()
                     supports_ranges = "bytes" in accept_ranges
+            finally:
+                self._unregister_response(head_resp)
+                head_resp.close()
         except requests.RequestException:
             pass
 
@@ -374,6 +397,10 @@ class MovieDownloader:
                     probe_resp.close()
             except ValueError:
                 raise
+            except requests.HTTPError as exc:
+                sc = exc.response.status_code if exc.response is not None else 0
+                if 400 <= sc < 500 and sc != 429:
+                    raise
             except requests.RequestException:
                 pass
 
@@ -382,7 +409,19 @@ class MovieDownloader:
 
         return final_url, total_size, supports_ranges, content_type, etag, last_modified
 
-    def _compute_metrics(self, downloaded, total_size, start_time, samples):
+    def _evaluate_speed_diagnostic(self, speed_mb: float, supports_ranges: bool, connections: int, elapsed: float) -> str:
+        """Return an honest diagnostic note if sustained speed is below 3 MB/s."""
+        if elapsed < 1.0:
+            return ""
+        if speed_mb >= self.SPEED_TARGET_MBPS:
+            return "Optimal throughput (>3 MB/s)"
+        if not supports_ranges:
+            return "Single-stream source (HTTP Range unsupported)"
+        if connections <= 1:
+            return "Small file single-stream transfer"
+        return "Throughput limited by upstream server or network"
+
+    def _compute_metrics(self, downloaded, total_size, start_time, samples, *, supports_ranges=True, connections=1):
         now = time.time()
         elapsed = max(now - start_time, 0.001)
 
@@ -420,6 +459,7 @@ class MovieDownloader:
             "speed": round(speed_mb, 2),
             "eta": self.format_time(eta_seconds),
             "elapsed": self.format_time(elapsed),
+            "speed_diagnostic": self._evaluate_speed_diagnostic(speed_mb, supports_ranges, connections, elapsed),
         }
 
     def _is_cancelled(self, status_data, lock, cancel_event):
@@ -461,9 +501,9 @@ class MovieDownloader:
     def _choose_worker_count(self, total_size):
         """Select optimal stream count for file size (validated via throughput benchmarks)."""
         if total_size < 4 * 1024 * 1024:
-            return min(self.max_workers, 2)
-        if total_size < 8 * 1024 * 1024:
             return min(self.max_workers, 4)
+        if total_size < 16 * 1024 * 1024:
+            return min(self.max_workers, 6)
         if total_size < 64 * 1024 * 1024:
             return min(self.max_workers, 8)
         return min(self.max_workers, 12)
@@ -497,10 +537,18 @@ class MovieDownloader:
             return None
 
     def _save_resume_meta(self, meta):
+        if self._cancel_event.is_set():
+            return
         tmp_meta = f"{self.meta_filepath}.tmp"
         try:
             with open(tmp_meta, "w", encoding="utf-8") as f:
                 json.dump(meta, f, separators=(",", ":"))
+            if self._cancel_event.is_set():
+                try:
+                    os.remove(tmp_meta)
+                except OSError:
+                    pass
+                return
             os.replace(tmp_meta, self.meta_filepath)
         except OSError:
             pass
@@ -753,7 +801,14 @@ class MovieDownloader:
             if now - last_update >= self.STATUS_INTERVAL:
                 with bytes_lock:
                     current_bytes = shared["downloaded"]
-                metrics = self._compute_metrics(current_bytes, total_size, start_time, samples)
+                metrics = self._compute_metrics(
+                    current_bytes,
+                    total_size,
+                    start_time,
+                    samples,
+                    supports_ranges=True,
+                    connections=worker_count,
+                )
                 with lock:
                     if cancel_event.is_set() or self._cancel_event.is_set() or status_data.get("cancel_requested"):
                         abort_event.set()
@@ -782,6 +837,8 @@ class MovieDownloader:
             cancel_event.wait(0.03)
 
         # Wait for worker threads cleanly with bounded timeout after cancel
+        if cancel_event.is_set() or self._cancel_event.is_set():
+            self.cancel()
         join_timeout = 3.0 if (cancel_event.is_set() or self._cancel_event.is_set()) else None
         for t in threads:
             t.join(timeout=join_timeout)
@@ -906,7 +963,14 @@ class MovieDownloader:
 
                         now = time.time()
                         if now - last_update >= self.STATUS_INTERVAL:
-                            metrics = self._compute_metrics(downloaded, total_size, start_time, samples)
+                            metrics = self._compute_metrics(
+                                downloaded,
+                                total_size,
+                                start_time,
+                                samples,
+                                supports_ranges=supports_ranges,
+                                connections=1,
+                            )
                             with lock:
                                 if cancel_event.is_set() or self._cancel_event.is_set() or status_data.get("cancel_requested"):
                                     self.cancel()
@@ -936,9 +1000,13 @@ class MovieDownloader:
 
                 return downloaded, total_size
 
-            except (requests.RequestException, IOError) as exc:
+            except (requests.RequestException, urllib3.exceptions.HTTPError, IOError, OSError) as exc:
                 if cancel_check():
                     return downloaded, total_size
+                if isinstance(exc, requests.HTTPError):
+                    sc = exc.response.status_code if exc.response is not None else 0
+                    if 400 <= sc < 500 and sc != 429:
+                        raise exc
                 attempts += 1
                 if attempts >= 3 or (downloaded > 0 and not supports_ranges):
                     raise exc

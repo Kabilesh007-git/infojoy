@@ -57,11 +57,24 @@ logging.basicConfig(
 logger = logging.getLogger("infojoy.web")
 
 from downloader import MovieDownloader, get_download_folder
+from download_integration import (
+    NormalizedDownloadRequest,
+    resolve_from_details_token,
+    sanitize_download_filename,
+)
 from job_store import create_job_store
 from processing_unit import get_cache_stats, get_cached_titles, rg
+from providers import get_registry
+from providers.catalog_data import (
+    CATALOG_ITEMS,
+    filter_catalog,
+    find_catalog_item,
+    get_catalog_sections,
+)
 from extract import ExtractBG
 from security import safe_session_request, validate_safe_url
 from storage import create_storage_backend, is_safe_filename
+from user_store import UserStore
 
 
 # ============================================================
@@ -118,6 +131,62 @@ _MAX_DECOMPRESSED_BYTES = 65536
 _JOB_ID_RE = re.compile(r"^[a-f0-9]{32}$")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
+_DEFAULT_USER_DB = os.path.join("/tmp" if IS_VERCEL else BASE_DIR, "infojoy_users.db")
+_USER_STORE = UserStore(os.getenv("INFOJOY_DB_PATH", _DEFAULT_USER_DB))
+
+
+def _current_user():
+    uid = session.get("user_id")
+    if not uid:
+        return None
+    try:
+        return _USER_STORE.get_user(int(uid))
+    except Exception:
+        return None
+
+
+# ============================================================
+# CSRF PROTECTION (auth/user state-changing APIs)
+# Token lives in the signed session cookie; JS fetches it from
+# /api/csrf-token (never embedded in cached HTML) and sends it
+# back as the X-CSRF-Token header on every mutation.
+# ============================================================
+
+_CSRF_SESSION_KEY = "csrf_token"
+_CSRF_PROTECTED_PREFIXES = ("/api/auth/", "/api/user/")
+_CSRF_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _csrf_token(rotate: bool = False) -> str:
+    token = session.get(_CSRF_SESSION_KEY)
+    if rotate or not token:
+        token = secrets.token_urlsafe(32)
+        session[_CSRF_SESSION_KEY] = token
+    return token
+
+
+@app.before_request
+def _enforce_csrf():
+    if request.method in _CSRF_SAFE_METHODS:
+        return None
+    if not request.path.startswith(_CSRF_PROTECTED_PREFIXES):
+        return None
+    expected = session.get(_CSRF_SESSION_KEY) or ""
+    supplied = request.headers.get("X-CSRF-Token", "") or ""
+    if not expected or not supplied or not secrets.compare_digest(expected, supplied):
+        return jsonify({
+            "success": False,
+            "error": "CSRF token missing or invalid. Refresh the page and try again.",
+        }), 403
+    return None
+
+
+@app.route("/api/csrf-token")
+def api_csrf_token():
+    resp = jsonify({"success": True, "csrf_token": _csrf_token()})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
 
 def _clean_query_text(raw: str, max_len: int = 120) -> str:
     cleaned = _CONTROL_CHARS_RE.sub(" ", str(raw or "")).strip()
@@ -136,28 +205,38 @@ def _encode_state(payload: dict, kind: str) -> str:
     return _serializer.dumps(compressed)
 
 
-def _decode_state(token: str, expected_kind: str = None):
-    """Verify, bound-decompress, and deserialize a signed state token."""
-    if not token or not isinstance(token, str) or len(token) > _MAX_TOKEN_LENGTH:
-        return None
+def _decode_state_detailed(token: str, expected_kind: str = None):
+    """Verify, bound-decompress, and deserialize a signed state token with error reason."""
+    if not token or not isinstance(token, str):
+        return None, "missing"
+    if len(token) > _MAX_TOKEN_LENGTH:
+        return None, "invalid"
     try:
         compressed = _serializer.loads(token, max_age=STATE_MAX_AGE)
         if not isinstance(compressed, str) or len(compressed) > _MAX_TOKEN_LENGTH:
-            return None
+            return None, "invalid"
         raw_compressed = base64.urlsafe_b64decode(compressed.encode("ascii"))
         decomp = zlib.decompressobj()
         raw = decomp.decompress(raw_compressed, _MAX_DECOMPRESSED_BYTES + 1)
         if len(raw) > _MAX_DECOMPRESSED_BYTES or decomp.unconsumed_tail:
-            return None
+            return None, "invalid"
         raw += decomp.flush(_MAX_DECOMPRESSED_BYTES - len(raw))
         data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
-            return None
+            return None, "invalid"
         if expected_kind is not None and data.get("_k") != expected_kind:
-            return None
-        return data
-    except (BadSignature, SignatureExpired, ValueError, TypeError, zlib.error):
-        return None
+            return None, "invalid"
+        return data, None
+    except SignatureExpired:
+        return None, "expired"
+    except (BadSignature, ValueError, TypeError, zlib.error):
+        return None, "invalid"
+
+
+def _decode_state(token: str, expected_kind: str = None):
+    """Verify, bound-decompress, and deserialize a signed state token."""
+    data, _ = _decode_state_detailed(token, expected_kind=expected_kind)
+    return data
 
 
 class _LinkStub:
@@ -247,6 +326,10 @@ def _serialize_details(
     details: dict,
     final_link: str,
     qualities: list = None,
+    *,
+    content_id: str = "",
+    language: str = "",
+    filename: str = "",
 ) -> str:
     payload = {
         "m": movie,
@@ -255,7 +338,14 @@ def _serialize_details(
         "b": bg_poster,
         "d": _compact_details(details),
         "l": final_link,
+        "ct": "movie",
     }
+    if content_id:
+        payload["cid"] = str(content_id)
+    if language:
+        payload["lang"] = str(language)
+    if filename:
+        payload["fn"] = str(filename)
     if qualities:
         payload["qs"] = [str(x).strip() for x in qualities if str(x).strip()][:20]
     return _encode_state(payload, kind="details")
@@ -287,8 +377,10 @@ def _get_owner_id() -> str:
     return uid
 
 
-def _movie_job_key(movie_name: str, quality: str) -> str:
-    return f"{str(movie_name or '').strip().lower()}::{str(quality or '').strip().lower()}"
+def _movie_job_key(movie_name: str, quality: str, content_type: str = "movie", content_id: str = "") -> str:
+    ctype = str(content_type or "movie").strip().lower()
+    cid = str(content_id or movie_name or "").strip().lower()
+    return f"{ctype}::{cid}::{str(quality or '').strip().lower()}"
 
 
 _DISPLAY_STATUS_MAP = {
@@ -323,6 +415,10 @@ def _default_download_status(job_id: str = ""):
         "can_retry": False,
         "error": None,
         "movie_name": "",
+        "content_type": "movie",
+        "content_id": "",
+        "content_title": "",
+        "language": "",
         "quality": "",
         "poster": "",
         "details_url": "",
@@ -393,6 +489,8 @@ def _persist_job_snapshot(job: dict) -> None:
         snap = _snapshot_job_status(job)
         snap["_updated_at"] = time.time()
         snap["_owner_id"] = job["owner_id"]
+        if job.get("details_token"):
+            snap["_details_token"] = job["details_token"]
         _JOB_STORE.save_snapshot(
             job["id"],
             job["owner_id"],
@@ -423,6 +521,7 @@ def _get_owner_jobs(owner_id: str, limit: int = 20) -> list[dict]:
                     continue
                 item = dict(stored)
                 item.pop("_owner_id", None)
+                item.pop("_details_token", None)
                 item.setdefault("display_status", _display_status_for(item.get("status")))
                 snaps.append(item)
                 seen_ids.add(jid)
@@ -452,11 +551,17 @@ def _get_owner_latest_status(owner_id: str, movie_key: str = None) -> dict:
             if stored.get("_owner_id") and stored.get("_owner_id") != owner_id:
                 continue
             if movie_key is not None:
-                mk = _movie_job_key(stored.get("movie_name", ""), stored.get("quality", ""))
+                mk = _movie_job_key(
+                    stored.get("movie_name", ""),
+                    stored.get("quality", ""),
+                    stored.get("content_type", "movie"),
+                    stored.get("content_id", ""),
+                )
                 if mk != movie_key:
                     continue
             item = dict(stored)
             item.pop("_owner_id", None)
+            item.pop("_details_token", None)
             item.setdefault("display_status", _display_status_for(item.get("status")))
             return item
     except Exception as exc:
@@ -496,6 +601,7 @@ def _get_job_snapshot_from_store(job_id: str, owner_id: str):
         return None, 403, "You do not have access to this download job."
     cleaned = dict(stored)
     cleaned.pop("_owner_id", None)
+    cleaned.pop("_details_token", None)
     cleaned.setdefault("display_status", _display_status_for(cleaned.get("status")))
     return cleaned, 200, None
 
@@ -521,11 +627,15 @@ def _invalidate_files_cache() -> None:
 
 def _list_downloaded_files(force_refresh: bool = False):
     now = time.monotonic()
+    folder = _STORAGE.location_label()
     if not force_refresh and _FILES_CACHE_TTL > 0:
         with _FILES_CACHE_LOCK:
-            if _FILES_CACHE["ts"] > 0 and (now - _FILES_CACHE["ts"]) < _FILES_CACHE_TTL:
+            if (
+                _FILES_CACHE["ts"] > 0
+                and _FILES_CACHE["folder"] == folder
+                and (now - _FILES_CACHE["ts"]) < _FILES_CACHE_TTL
+            ):
                 return _FILES_CACHE["folder"], list(_FILES_CACHE["files"])
-    folder = _STORAGE.location_label()
     files = _STORAGE.list_files()
     with _FILES_CACHE_LOCK:
         _FILES_CACHE["ts"] = time.monotonic()
@@ -654,20 +764,56 @@ def apply_perf_and_security_headers(response):
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
-    response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+    response.headers.setdefault(
+        "Permissions-Policy",
+        "geolocation=(), microphone=(), camera=(), payment=(), "
+        "fullscreen=(self), picture-in-picture=(self), autoplay=(self)",
+    )
+    # CSP: own static + TMDB artwork + Google Fonts + official YouTube
+    # trailer embeds. Inline script/style remain allowed because the
+    # existing templates use them; object/base/form vectors are locked.
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "img-src 'self' data: https:; "
+        "media-src 'self' blob: https:; "
+        "connect-src 'self'; "
+        "frame-src https://www.youtube-nocookie.com https://www.youtube.com; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; "
+        "frame-ancestors 'self'",
+    )
     if IS_VERCEL or request.is_secure:
         response.headers.setdefault(
             "Strict-Transport-Security",
             "max-age=31536000; includeSubDomains",
         )
 
-    if (
+    # Never cache personalized / auth responses.
+    if request.path.startswith(("/api/auth/", "/api/user/", "/api/csrf-token")) or request.path in (
+        "/watchlist",
+        "/profile",
+    ):
+        response.headers["Cache-Control"] = "no-store"
+    elif (
         request.method == "GET"
         and response.status_code == 200
-        and request.path in ("/features", "/about", "/robots.txt", "/sitemap.xml", "/google270a3b9c6e96d6b4.html")
         and "Cache-Control" not in response.headers
+        and "Set-Cookie" not in response.headers
     ):
-        response.headers["Cache-Control"] = "public, max-age=300, stale-while-revalidate=600"
+        if request.path in (
+            "/features", "/about", "/robots.txt", "/sitemap.xml",
+            "/google270a3b9c6e96d6b4.html", "/movies", "/series", "/discover",
+        ) or request.path.startswith(("/title/", "/watch/")):
+            response.headers["Cache-Control"] = "public, max-age=300, stale-while-revalidate=600"
+        elif request.path in ("/", "/search"):
+            response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+        elif request.path in ("/api/discover", "/api/search"):
+            response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+        elif request.path == "/api/suggestions":
+            response.headers["Cache-Control"] = "public, max-age=30, stale-while-revalidate=120"
 
     if (
         response.status_code == 200
@@ -696,7 +842,7 @@ def apply_perf_and_security_headers(response):
 # ============================================================
 
 def _wants_json_error() -> bool:
-    if request.path in (
+    if request.path.startswith("/api/") or request.path in (
         "/select_quality",
         "/start_download",
         "/cancel_download",
@@ -705,9 +851,6 @@ def _wants_json_error() -> bool:
         "/status",
         "/delete_file",
         "/web_stream_chunk",
-        "/api/suggestions",
-        "/api/health",
-        "/api/download_jobs",
     ):
         return True
     best = request.accept_mimetypes.best_match(["application/json", "text/html"])
@@ -821,6 +964,7 @@ def health():
         "job_store": job_store_health,
         "storage": storage_health,
         "cache": cache_stats,
+        "providers": get_registry().health(),
         "limits": {
             "search_per_min_per_ip": _RATE_LIMIT_SEARCH,
             "proxy_per_min_per_ip": _RATE_LIMIT_PROXY,
@@ -840,15 +984,47 @@ def api_suggestions():
         return resp, 429
 
     query = _clean_query_text(request.args.get("q", ""), max_len=80)
+    registry = get_registry()
     if len(query) < 2:
+        cached = get_cached_titles("", limit=4)
+        cat_sugs = registry.get_suggestions("", limit=4)
+        seen_init = {s["title"].lower() for s in cached if s.get("title")}
+        for item in cat_sugs:
+            if item["title"].lower() not in seen_init:
+                cached.append(item)
+                seen_init.add(item["title"].lower())
         return jsonify({
             "success": True,
             "query": query,
-            "suggestions": get_cached_titles("", limit=5),
+            "suggestions": cached[:6],
         })
 
     suggestions = get_cached_titles(query, limit=6)
     seen = {s["title"].lower() for s in suggestions if s.get("title")}
+
+    if len(suggestions) < 6:
+        for item in registry.get_suggestions(query, limit=6):
+            if item["title"].lower() not in seen:
+                suggestions.append(item)
+                seen.add(item["title"].lower())
+                if len(suggestions) >= 6:
+                    break
+
+    if len(suggestions) < 6:
+        for item in filter_catalog(query=query):
+            title = item.get("title") or ""
+            if title and title.lower() not in seen:
+                suggestions.append({
+                    "id": item.get("id") or "",
+                    "title": title,
+                    "year": item.get("year") or "",
+                    "poster": item.get("poster") or "",
+                    "source": "catalog",
+                    "media_type": item.get("media_type") or "movie",
+                })
+                seen.add(title.lower())
+                if len(suggestions) >= 6:
+                    break
 
     # Query TMDB search cache / live TMDB only if we have fewer than 6 cached results
     if len(suggestions) < 6 and request.args.get("live", "1") != "0":
@@ -973,6 +1149,9 @@ def robots_txt():
             "Disallow: /web_stream_chunk",
             "Disallow: /health",
             "Disallow: /downloads",
+            "Disallow: /watchlist",
+            "Disallow: /profile",
+            "Disallow: /api/",
             "",
             f"Sitemap: {SITE_URL}/sitemap.xml",
         ]
@@ -994,6 +1173,10 @@ def sitemap_xml():
     if cached_date != today or not cached_xml:
         pages = [
             (f"{SITE_URL}/", "daily", "1.0"),
+            (f"{SITE_URL}/movies", "daily", "0.9"),
+            (f"{SITE_URL}/series", "daily", "0.9"),
+            (f"{SITE_URL}/discover", "daily", "0.9"),
+            (f"{SITE_URL}/search", "weekly", "0.7"),
             (f"{SITE_URL}/features", "weekly", "0.8"),
             (f"{SITE_URL}/about", "monthly", "0.8"),
         ]
@@ -1028,13 +1211,18 @@ def web_stream_chunk():
         return resp, 429
 
     token = request.args.get("t", "").strip()
-    token_data = _decode_state(token, expected_kind="details") if token else None
+    token_data, token_err = _decode_state_detailed(token, expected_kind="details") if token else (None, "missing")
     if not token_data or not token_data.get("l"):
+        msg = (
+            "Your download session has expired. Please refresh the page or search again."
+            if token_err == "expired"
+            else "Your download session has expired or is invalid. Please search for the movie again to refresh the link."
+        )
         return jsonify({
             "ok": False,
             "error_code": "session_expired",
             "source": "infojoy_auth",
-            "error": "Your download session has expired or is invalid. Please search for the movie again to refresh the link.",
+            "error": msg,
         }), 403
 
     target_url = str(token_data["l"]).strip()
@@ -1229,9 +1417,422 @@ def home():
     flashed = get_flashed_messages()
     msg = flashed[0] if flashed else request.args.get("error", "")
     msg = _clean_query_text(msg, max_len=240) if msg else ""
+    sections = get_catalog_sections()
     if not msg:
-        return _serve_cached_page("home", "index.html", message="", is_vercel=IS_VERCEL)
-    return render_template("index.html", message=msg, is_vercel=IS_VERCEL)
+        return _serve_cached_page(
+            "home",
+            "index.html",
+            message="",
+            is_vercel=IS_VERCEL,
+            catalog_sections=sections,
+            catalog_items=CATALOG_ITEMS,
+        )
+    return render_template(
+        "index.html",
+        message=msg,
+        is_vercel=IS_VERCEL,
+        catalog_sections=sections,
+        catalog_items=CATALOG_ITEMS,
+    )
+
+
+@app.route("/discover")
+def discover():
+    query = _clean_query_text(request.args.get("q", ""), max_len=120)
+    media_type = _clean_query_text(request.args.get("type", "all"), max_len=20).lower()
+    genre = _clean_query_text(request.args.get("genre", "all"), max_len=40).lower()
+    year = _clean_query_text(request.args.get("year", "all"), max_len=20)
+    language = _clean_query_text(request.args.get("language", "all"), max_len=30)
+    sort = _clean_query_text(request.args.get("sort", "popular"), max_len=20).lower()
+    items = filter_catalog(
+        query=query,
+        media_type=media_type,
+        genre=genre,
+        year=year,
+        language=language,
+        sort=sort,
+    )
+    return render_template(
+        "discover.html",
+        query=query,
+        media_type=media_type,
+        genre=genre,
+        year=year,
+        language=language,
+        sort=sort,
+        items=items,
+        is_vercel=IS_VERCEL,
+    )
+
+
+@app.route("/api/discover")
+def api_discover():
+    allowed, retry_after = _check_rate_limit("search", _RATE_LIMIT_SEARCH * 2)
+    if not allowed:
+        resp = jsonify({"success": False, "error": "Too many requests."})
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
+
+    query = _clean_query_text(request.args.get("q", ""), max_len=120)
+    media_type = _clean_query_text(request.args.get("type", "all"), max_len=20).lower()
+    genre = _clean_query_text(request.args.get("genre", "all"), max_len=40).lower()
+    year = _clean_query_text(request.args.get("year", "all"), max_len=20)
+    language = _clean_query_text(request.args.get("language", "all"), max_len=30)
+    sort = _clean_query_text(request.args.get("sort", "popular"), max_len=20).lower()
+    items = filter_catalog(
+        query=query,
+        media_type=media_type,
+        genre=genre,
+        year=year,
+        language=language,
+        sort=sort,
+    )
+    return jsonify({"success": True, "count": len(items), "items": items})
+
+
+
+# ============================================================
+# CATALOG PAGES: MOVIES / SERIES / SEARCH / WATCHLIST / PROFILE / WATCH
+# Legal discovery only: TMDB catalog metadata + official trailers.
+# ============================================================
+
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,79}$")
+_CATALOG_GENRES = sorted({g for item in CATALOG_ITEMS for g in item.get("genres", [])})
+_CATALOG_YEARS = sorted({int(item["year"]) for item in CATALOG_ITEMS if item.get("year")}, reverse=True)
+
+
+def _validated_catalog_filters(default_type: str = "all"):
+    """Parse + validate catalog filter params. Returns (filters, error_response)."""
+    if len(request.args.get("q", "")) > 200:
+        return None, (jsonify({"success": False, "error": "Search query is too long."}), 400)
+    query = _clean_query_text(request.args.get("q", ""), max_len=120)
+    media_type = _clean_query_text(request.args.get("type", default_type), max_len=20).lower()
+    if media_type not in ("all", "movie", "series"):
+        return None, (jsonify({"success": False, "error": "Invalid media type filter."}), 400)
+    genre = _clean_query_text(request.args.get("genre", "all"), max_len=40).lower()
+    if genre != "all" and genre not in {g.lower() for g in _CATALOG_GENRES}:
+        return None, (jsonify({"success": False, "error": "Invalid genre filter."}), 400)
+    year = _clean_query_text(request.args.get("year", "all"), max_len=20)
+    if year not in ("all", "2020s", "2010s", "classic") and not (
+        year.isdigit() and 1900 <= int(year) <= 2100
+    ):
+        return None, (jsonify({"success": False, "error": "Invalid year filter."}), 400)
+    sort = _clean_query_text(request.args.get("sort", "popular"), max_len=20).lower()
+    if sort not in ("popular", "rating", "newest", "title"):
+        return None, (jsonify({"success": False, "error": "Invalid sort option."}), 400)
+    raw_rating = _clean_query_text(request.args.get("rating", "all"), max_len=10)
+    min_rating = 0.0
+    if raw_rating != "all":
+        try:
+            min_rating = float(raw_rating)
+        except ValueError:
+            return None, (jsonify({"success": False, "error": "Invalid rating filter."}), 400)
+        if not 0 <= min_rating <= 10:
+            return None, (jsonify({"success": False, "error": "Rating filter must be between 0 and 10."}), 400)
+    return {
+        "query": query,
+        "media_type": media_type,
+        "genre": genre,
+        "year": year,
+        "sort": sort,
+        "rating": raw_rating,
+        "min_rating": min_rating,
+    }, None
+
+
+def _filtered_catalog(filters: dict) -> list:
+    items = filter_catalog(
+        query=filters["query"],
+        media_type=filters["media_type"],
+        genre=filters["genre"],
+        year=filters["year"],
+        sort=filters["sort"],
+    )
+    if filters["min_rating"]:
+        items = [i for i in items if (i.get("rating") or 0) >= filters["min_rating"]]
+    return items
+
+
+def _render_catalog_page(mode: str, heading: str, subheading: str, default_type: str):
+    filters, error = _validated_catalog_filters(default_type=default_type)
+    if error:
+        return error
+    if mode in ("movies", "series"):
+        filters["media_type"] = default_type
+    items = _filtered_catalog(filters)
+    trending = get_catalog_sections().get("trending", [])[:6]
+    return render_template(
+        "catalog.html",
+        mode=mode,
+        heading=heading,
+        subheading=subheading,
+        items=items,
+        trending=trending,
+        genres=_CATALOG_GENRES,
+        years=_CATALOG_YEARS,
+        is_vercel=IS_VERCEL,
+        **filters,
+    )
+
+
+@app.route("/movies")
+def movies_page():
+    return _render_catalog_page(
+        "movies",
+        "Hollywood Movies",
+        "Popular, top-rated and latest Hollywood movies with official trailers.",
+        "movie",
+    )
+
+
+@app.route("/series")
+def series_page():
+    return _render_catalog_page(
+        "series",
+        "Web Series",
+        "Acclaimed web series and television, with official trailers and details.",
+        "series",
+    )
+
+
+@app.route("/search")
+def search_page():
+    return _render_catalog_page(
+        "search",
+        "Search INFOJOY",
+        "Search by title, actor, director or genre, then narrow by year and rating.",
+        "all",
+    )
+
+
+def _enrich_saved_items(saved: list) -> list:
+    """Merge a user's saved rows with catalog metadata for card rendering."""
+    enriched = []
+    for row in saved or []:
+        item = find_catalog_item(str(row.get("id") or ""))
+        if item:
+            merged = dict(item)
+            merged.update({k: v for k, v in row.items() if k in ("progress_sec", "duration_sec", "added_at", "viewed_at")})
+            enriched.append(merged)
+        else:
+            enriched.append({
+                "id": row.get("id") or "",
+                "title": row.get("title") or "Untitled",
+                "poster": row.get("poster") or "/static/images/backdrops/interstellar.jpg",
+                "backdrop": "",
+                "year": row.get("year") or "",
+                "rating": row.get("rating") or "",
+                "media_type": row.get("media_type") or "movie",
+                "genres": [],
+                "progress_sec": row.get("progress_sec") or 0,
+                "duration_sec": row.get("duration_sec") or 0,
+            })
+    return enriched
+
+
+@app.route("/watchlist")
+def watchlist_page():
+    user = _current_user()
+    items = _enrich_saved_items(_USER_STORE.get_watchlist(user["id"])) if user else []
+    return render_template(
+        "watchlist.html",
+        user=user,
+        items=items,
+        recommended=get_catalog_sections().get("recommended", [])[:6],
+        is_vercel=IS_VERCEL,
+    )
+
+
+@app.route("/profile")
+def profile_page():
+    user = _current_user()
+    watchlist = _enrich_saved_items(_USER_STORE.get_watchlist(user["id"])) if user else []
+    history = _enrich_saved_items(_USER_STORE.get_history(user["id"])) if user else []
+    return render_template(
+        "profile.html",
+        user=user,
+        watchlist=watchlist,
+        history=history,
+        is_vercel=IS_VERCEL,
+    )
+
+
+@app.route("/watch/<slug>")
+def watch_page(slug: str):
+    """Premium official-trailer player page (legal playback only)."""
+    if not _SLUG_RE.match(slug or ""):
+        abort(404)
+    item = find_catalog_item(slug)
+    if not item:
+        abort(404)
+    item_genres = {g.lower() for g in item.get("genres", [])}
+    recommended = [
+        other for other in CATALOG_ITEMS
+        if other["id"] != item["id"]
+        and (item_genres & {g.lower() for g in other.get("genres", [])})
+    ][:8]
+    if len(recommended) < 4:
+        for other in get_catalog_sections().get("recommended", []):
+            if other["id"] != item["id"] and other not in recommended:
+                recommended.append(other)
+            if len(recommended) >= 8:
+                break
+    return render_template(
+        "watch.html",
+        item=item,
+        recommended=recommended,
+        is_vercel=IS_VERCEL,
+    )
+
+
+# ============================================================
+# USER ACCOUNTS, PROFILE, WATCHLIST & VIEWING HISTORY API
+# ============================================================
+
+@app.route("/api/auth/register", methods=["POST"])
+def api_auth_register():
+    data = request.get_json(silent=True) or {}
+    user, err = _USER_STORE.register(
+        data.get("username", ""),
+        data.get("email", ""),
+        data.get("password", ""),
+        data.get("display_name", ""),
+    )
+    if err or not user:
+        return jsonify({"success": False, "error": err or "Registration failed."}), 400
+    session["user_id"] = user["id"]
+    session.permanent = True
+    return jsonify({
+        "success": True,
+        "user": user,
+        "csrf_token": _csrf_token(rotate=True),
+        "watchlist": _USER_STORE.get_watchlist(user["id"]),
+        "history": _USER_STORE.get_history(user["id"]),
+    }), 201
+
+
+@app.route("/api/auth/login", methods=["POST"])
+def api_auth_login():
+    data = request.get_json(silent=True) or {}
+    user = _USER_STORE.authenticate(data.get("identifier", ""), data.get("password", ""))
+    if not user:
+        return jsonify({"success": False, "error": "Invalid username/email or password."}), 401
+    session["user_id"] = user["id"]
+    session.permanent = True
+    return jsonify({
+        "success": True,
+        "user": user,
+        "csrf_token": _csrf_token(rotate=True),
+        "watchlist": _USER_STORE.get_watchlist(user["id"]),
+        "history": _USER_STORE.get_history(user["id"]),
+    })
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def api_auth_logout():
+    session.pop("user_id", None)
+    return jsonify({"success": True, "csrf_token": _csrf_token(rotate=True)})
+
+
+@app.route("/api/auth/me")
+def api_auth_me():
+    user = _current_user()
+    if not user:
+        return jsonify({"success": True, "authenticated": False, "user": None})
+    return jsonify({
+        "success": True,
+        "authenticated": True,
+        "user": user,
+        "watchlist": _USER_STORE.get_watchlist(user["id"]),
+        "history": _USER_STORE.get_history(user["id"]),
+    })
+
+
+@app.route("/api/user/profile", methods=["POST"])
+def api_user_profile():
+    user = _current_user()
+    if not user:
+        return jsonify({"success": False, "error": "Authentication required."}), 401
+    data = request.get_json(silent=True) or {}
+    updated = _USER_STORE.update_profile(
+        user["id"],
+        display_name=data.get("display_name"),
+        preferred_quality=data.get("preferred_quality"),
+    )
+    return jsonify({"success": True, "user": updated})
+
+
+@app.route("/api/user/watchlist", methods=["GET", "POST", "DELETE"])
+def api_user_watchlist():
+    user = _current_user()
+    if not user:
+        return jsonify({"success": False, "error": "Authentication required."}), 401
+    if request.method == "GET":
+        return jsonify({"success": True, "items": _USER_STORE.get_watchlist(user["id"])})
+    data = request.get_json(silent=True) or {}
+    if request.method == "DELETE":
+        items = _USER_STORE.remove_watchlist(user["id"], data.get("id", ""))
+        return jsonify({"success": True, "saved": False, "items": items})
+    saved, items = _USER_STORE.toggle_watchlist(user["id"], data)
+    return jsonify({"success": True, "saved": saved, "items": items})
+
+
+@app.route("/api/user/history", methods=["GET", "POST", "DELETE"])
+def api_user_history():
+    user = _current_user()
+    if not user:
+        return jsonify({"success": False, "error": "Authentication required."}), 401
+    if request.method == "GET":
+        return jsonify({"success": True, "items": _USER_STORE.get_history(user["id"])})
+    if request.method == "DELETE":
+        _USER_STORE.clear_history(user["id"])
+        return jsonify({"success": True, "items": []})
+    data = request.get_json(silent=True) or {}
+    items = _USER_STORE.upsert_history(user["id"], data)
+    return jsonify({"success": True, "items": items})
+
+
+@app.route("/title/<slug>")
+def title_detail(slug: str):
+    if not _SLUG_RE.match(slug or ""):
+        abort(404)
+    item = find_catalog_item(slug)
+    if not item:
+        abort(404)
+    item_genres = {g.lower() for g in item.get("genres", [])}
+    similar = [
+        other for other in CATALOG_ITEMS
+        if other["id"] != item["id"]
+        and (item_genres & {g.lower() for g in other.get("genres", [])})
+    ][:10]
+    details = {
+        "Added On": str(item.get("year") or ""),
+        "Movie Rating": f"{item['rating']}/10" if item.get("rating") else "",
+        "Genres": ", ".join(item.get("genres", [])),
+        "Overview": item.get("overview", ""),
+        "Director": item.get("director", "N/A"),
+        "Starring": ", ".join(item.get("cast", [])) or "N/A",
+        "Duration": item.get("runtime", "N/A"),
+        "Language": item.get("language", "English"),
+        "Download Format": "MP4",
+    }
+    return render_template(
+        "movie_details.html",
+        movie=item["title"],
+        search_query=item.get("search_query", item["title"]),
+        poster=item.get("poster"),
+        bg_poster=item.get("backdrop") or item.get("poster"),
+        details=details,
+        quality="",
+        has_download=False,
+        content_type=item.get("media_type", "movie"),
+        content_id=item["id"],
+        details_token="",
+        download_status={},
+        catalog_item=item,
+        similar_items=similar,
+        is_vercel=IS_VERCEL,
+    )
 
 
 @app.route("/features")
@@ -1242,6 +1843,36 @@ def features():
 @app.route("/about")
 def about():
     return _serve_cached_page("about", "about.html", is_vercel=IS_VERCEL)
+
+
+# ============================================================
+# MOVIE SEARCH API
+# ============================================================
+
+@app.route("/api/search")
+def api_unified_search():
+    allowed, retry_after = _check_rate_limit("search", _RATE_LIMIT_SEARCH * 2)
+    if not allowed:
+        resp = jsonify({"success": False, "error": "Too many search requests."})
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
+
+    query = _clean_query_text(request.args.get("q", ""), max_len=120)
+    include_live = request.args.get("live", "0") == "1"
+    try:
+        page = max(1, int(request.args.get("page", "1") or "1"))
+        per_page = max(1, min(48, int(request.args.get("per_page", "18") or "18")))
+    except ValueError:
+        return jsonify({"success": False, "error": "Invalid pagination parameters."}), 400
+
+    result = get_registry().search_all(
+        query,
+        media_type="movie",
+        include_live_tmdb=include_live,
+        page=page,
+        per_page=per_page,
+    )
+    return jsonify({"success": True, "query": query, "type": "movie", **result})
 
 
 # ============================================================
@@ -1340,6 +1971,13 @@ def select_quality():
         return jsonify({"success": False, "error": msg, "redirect": url_for("home")}), 404
 
     available_qualities = [str(item).strip() for item in getattr(data, "count", []) if str(item).strip()]
+    wanted_q_lower = quality.lower().strip()
+    if available_qualities and not any(
+        wanted_q_lower in q.lower() or wanted_q_lower in getattr(lnk, "get", lambda *_: "")("href", "").lower()
+        for q, lnk in zip(available_qualities, getattr(data, "links", []) or [])
+    ):
+        msg = f"Selected quality '{quality}' is not available for this movie."
+        return jsonify({"success": False, "error": msg}), 422
 
     try:
         data.quality = quality
@@ -1374,6 +2012,9 @@ def select_quality():
         details=details,
         final_link=final_link,
         qualities=available_qualities,
+        content_id=f"movie:{movie_title.strip().lower()}",
+        language=str(details.get("Language") or ""),
+        filename=sanitize_download_filename(movie_title, quality),
     )
 
     return jsonify({
@@ -1384,7 +2025,6 @@ def select_quality():
         "poster": poster,
         "bg_poster": bg_poster,
         "details": details,
-        "link": final_link,
         "next": url_for("movie_details", t=details_token),
     })
 
@@ -1396,10 +2036,13 @@ def select_quality():
 @app.route("/movie_details")
 def movie_details():
     token = request.args.get("t", "").strip()
-    token_data = _decode_state(token, expected_kind="details") if token else None
+    token_data, token_err = _decode_state_detailed(token, expected_kind="details") if token else (None, "missing")
 
     if not token_data or not token_data.get("l"):
-        flash("Movie not found or session expired. Please search again.")
+        if token_err == "expired":
+            flash("Your download session has expired. Please search again.")
+        else:
+            flash("Movie not found or session expired. Please search again.")
         return redirect(url_for("home"))
 
     details_token = token
@@ -1409,21 +2052,37 @@ def movie_details():
     details = token_data.get("d") or {}
     quality = token_data.get("q") or ""
     final_link = token_data.get("l")
+    content_id = token_data.get("cid") or ""
 
     owner_id = _get_owner_id()
-    movie_key = _movie_job_key(movie_title, quality)
+    movie_key = _movie_job_key(movie_title, quality, "movie", content_id)
     status_snapshot = _get_owner_latest_status(owner_id, movie_key=movie_key)
+    catalog_item = find_catalog_item(movie_title)
+    if catalog_item:
+        item_genres = {g.lower() for g in catalog_item.get("genres", [])}
+        similar_items = [
+            other for other in CATALOG_ITEMS
+            if other["id"] != catalog_item["id"]
+            and (item_genres & {g.lower() for g in other.get("genres", [])})
+        ][:10]
+    else:
+        similar_items = CATALOG_ITEMS[:10]
 
     return render_template(
         "movie_details.html",
         movie=movie_title,
+        search_query=movie_title,
         poster=poster,
         bg_poster=bg_poster,
         details=details,
         quality=quality,
-        link=final_link,
+        has_download=bool(final_link),
+        content_type="movie",
+        content_id=content_id,
         details_token=details_token,
         download_status=status_snapshot,
+        catalog_item=catalog_item,
+        similar_items=similar_items,
         is_vercel=IS_VERCEL,
     )
 
@@ -1486,7 +2145,7 @@ def run_download(job_id: str, target_data):
                 return
             job["downloader"] = downloader
 
-        # Watch external shared JobStore (e.g., Redis) for cross-instance cancel requests
+        # Watch external shared JobStore (e.g., Redis) for cross-instance cancel requests & sync progress
         stop_watcher = Event()
         if _JOB_STORE.backend_name != "memory":
             def _watch_external_cancel():
@@ -1511,6 +2170,7 @@ def run_download(job_id: str, target_data):
                                 except Exception:
                                     pass
                             return
+                        _persist_job_snapshot(job)
                     except Exception:
                         continue
 
@@ -1616,23 +2276,20 @@ def run_download(job_id: str, target_data):
         _persist_job_snapshot(job)
 
 
-def _launch_download_job(owner_id: str, details_token: str, token_data: dict):
-    """Create and launch an isolated download job from a verified details token."""
-    movie_name = token_data.get("m") or "movie"
-    quality = token_data.get("q") or ""
-    final_link = token_data.get("l")
-    poster = token_data.get("p") or ""
-    qualities = token_data.get("qs") or ([quality] if quality else [])
+def _launch_download_job(owner_id: str, details_token: str, req_or_token_data):
+    """Create and launch an isolated download job from a NormalizedDownloadRequest or verified token dict."""
+    if isinstance(req_or_token_data, NormalizedDownloadRequest):
+        req = req_or_token_data
+        safe_ok, safe_reason = validate_safe_url(str(req.authorized_source), resolve_dns=False)
+        if not safe_ok:
+            return None, 400, f"Download URL blocked: {safe_reason}"
+    else:
+        req, code, err = resolve_from_details_token(req_or_token_data, owner_id=owner_id)
+        if err:
+            return None, code, err
 
-    safe_ok, safe_reason = validate_safe_url(str(final_link), resolve_dns=False)
-    if not safe_ok:
-        return None, 400, f"Download URL blocked: {safe_reason}"
-
-    restored = rg(movie_name, quality)
-    restored.details = token_data.get("d") or {}
-    restored.f_link = final_link
-    restored.poster = poster or None
-    restored.bg_poster = token_data.get("b")
+    restored = req.to_downloader_target()
+    movie_key = req.content_key()
 
     job_id = uuid.uuid4().hex
     cancel_event = Event()
@@ -1642,10 +2299,14 @@ def _launch_download_job(owner_id: str, details_token: str, token_data: dict):
         "status": "starting",
         "display_status": "Processing",
         "running": True,
-        "movie_name": getattr(restored, "movie_name", movie_name),
-        "quality": getattr(restored, "quality", quality),
-        "poster": poster,
-        "details_url": url_for("movie_details", t=details_token),
+        "movie_name": req.content_title,
+        "content_type": "movie",
+        "content_id": req.content_id,
+        "content_title": req.content_title,
+        "language": req.language,
+        "quality": req.quality,
+        "poster": req.poster,
+        "details_url": url_for("movie_details", t=details_token) if details_token else "",
         "mode": "Initializing...",
         "started_at": datetime.now(timezone.utc).isoformat(),
         "completed_at": "",
@@ -1655,14 +2316,29 @@ def _launch_download_job(owner_id: str, details_token: str, token_data: dict):
 
     with _jobs_registry_lock:
         _prune_finished_jobs_locked()
-        # Prevent duplicate active jobs for the same user + movie + quality
-        movie_key = _movie_job_key(movie_name, quality)
+        # Prevent duplicate active jobs for the same user + content + quality
         for existing_id, existing_job in _download_jobs.items():
             if existing_job["owner_id"] == owner_id and existing_job.get("movie_key") == movie_key:
                 with existing_job["lock"]:
                     if existing_job["status"].get("running"):
                         return existing_id, 200, None
 
+    if _JOB_STORE.backend_name != "memory":
+        try:
+            for stored in _JOB_STORE.list_owner_snapshots(owner_id, limit=20):
+                if stored.get("running") and _movie_job_key(
+                    stored.get("movie_name", ""),
+                    stored.get("quality", ""),
+                    stored.get("content_type", "movie"),
+                    stored.get("content_id", ""),
+                ) == movie_key:
+                    if stored.get("job_id"):
+                        return stored["job_id"], 200, None
+        except Exception:
+            pass
+
+    with _jobs_registry_lock:
+        _prune_finished_jobs_locked()
         if _count_active_jobs_locked() >= _MAX_CONCURRENT_DOWNLOADS:
             return None, 429, "Server download capacity reached. Please try again shortly."
 
@@ -1675,7 +2351,7 @@ def _launch_download_job(owner_id: str, details_token: str, token_data: dict):
             "downloader": None,
             "details_token": details_token,
             "movie_key": movie_key,
-            "qualities": qualities,
+            "qualities": req.qualities,
             "created_at": time.time(),
             "finished_at": None,
         }
@@ -1715,23 +2391,46 @@ def start_download():
         return resp, 429
 
     payload = request.get_json(silent=True) or request.form or {}
+    owner_id = _get_owner_id()
     details_token = str(payload.get("details_token") or "").strip()
 
-    token_data = _decode_state(details_token, expected_kind="details") if details_token else None
-    if not token_data or not token_data.get("l"):
+    if details_token:
+        token_data, token_err = _decode_state_detailed(details_token, expected_kind="details")
+        if token_err == "expired":
+            return jsonify({
+                "success": False,
+                "error": "Download session expired. Please refresh the page or search again.",
+            }), 401
+        if token_err == "invalid" or not token_data:
+            return jsonify({
+                "success": False,
+                "error": "Invalid download token. Please search again.",
+            }), 403
+        if not token_data.get("l"):
+            return jsonify({
+                "success": False,
+                "error": "Movie data not found. Please search again.",
+            }), 404
+
+        req, code, err = resolve_from_details_token(token_data, owner_id=owner_id)
+        if err:
+            return jsonify({"success": False, "error": err}), code
+    else:
         return jsonify({
             "success": False,
             "error": "Movie data not found. Please search again.",
         }), 404
 
-    owner_id = _get_owner_id()
-    job_id, code, err = _launch_download_job(owner_id, details_token, token_data)
+    job_id, code, err = _launch_download_job(owner_id, details_token, req)
     if err:
         return jsonify({"success": False, "error": err}), code
 
     return jsonify({
         "success": True,
         "job_id": job_id,
+        "content_type": req.content_type,
+        "content_id": req.content_id,
+        "filename": req.filename,
         "message": "Download started",
     })
 
@@ -1760,12 +2459,25 @@ def retry_download():
 
     job, code, err = _get_job_for_owner(job_id, owner_id)
     if err:
-        return jsonify({"success": False, "error": err}), code
-
-    with job["lock"]:
-        if job["status"].get("running"):
-            return jsonify({"success": False, "error": "Download is already running."}), 409
-        details_token = job.get("details_token") or ""
+        if code == 404:
+            try:
+                stored = _JOB_STORE.get_snapshot(job_id)
+            except Exception:
+                stored = None
+            if not stored:
+                return jsonify({"success": False, "error": err}), 404
+            if stored.get("_owner_id") and stored.get("_owner_id") != owner_id:
+                return jsonify({"success": False, "error": "You do not have access to this download job."}), 403
+            if stored.get("running"):
+                return jsonify({"success": False, "error": "Download is already running."}), 409
+            details_token = stored.get("_details_token") or ""
+        else:
+            return jsonify({"success": False, "error": err}), code
+    else:
+        with job["lock"]:
+            if job["status"].get("running"):
+                return jsonify({"success": False, "error": "Download is already running."}), 409
+            details_token = job.get("details_token") or ""
 
     token_data = _decode_state(details_token, expected_kind="details") if details_token else None
     if not token_data or not token_data.get("l"):
@@ -2161,14 +2873,16 @@ if __name__ == "__main__":
         try:
             from waitress import serve
             threads = max(16, int(os.getenv("INFOJOY_WAITRESS_THREADS", "64") or "64"))
+            conn_limit = max(128, int(os.getenv("INFOJOY_WAITRESS_CONNECTION_LIMIT", "1024") or "1024"))
+            backlog = max(128, int(os.getenv("INFOJOY_WAITRESS_BACKLOG", "1024") or "1024"))
             logger.info("Starting INFOJOY with Waitress on http://0.0.0.0:%d (threads=%d)", port, threads)
             serve(
                 app,
                 host="0.0.0.0",
                 port=port,
                 threads=threads,
-                connection_limit=256,
-                backlog=256,
+                connection_limit=conn_limit,
+                backlog=backlog,
                 channel_timeout=60,
             )
             raise SystemExit(0)

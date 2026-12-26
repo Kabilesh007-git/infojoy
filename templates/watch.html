@@ -1,0 +1,164 @@
+{% from "_media_card.html" import render_media_card %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    {% set page_title = "INFOJOY — Watch the " ~ item.title ~ " Official Trailer" %}
+    {% set page_description = "Watch the official trailer for " ~ item.title ~ " (" ~ item.year ~ ") on INFOJOY, with cast, rating and recommended titles." %}
+    {% set canonical_path = "/watch/" ~ item.id %}
+    {% include "_head.html" %}
+</head>
+<body>
+    <div class="ambient ambient-purple" aria-hidden="true"></div>
+    <div class="ambient ambient-cyan" aria-hidden="true"></div>
+    {% set active_page = 'series' if item.media_type == 'series' else 'movies' %}
+    {% include "_header.html" %}
+
+    <main class="discover-shell watch-shell">
+        <p class="watch-breadcrumb">
+            <a href="/{{ 'series' if item.media_type == 'series' else 'movies' }}">{{ 'Web Series' if item.media_type == 'series' else 'Movies' }}</a>
+            <span aria-hidden="true">/</span>
+            <a href="/title/{{ item.id }}">{{ item.title }}</a>
+            <span aria-hidden="true">/</span>
+            <span aria-current="page">Official Trailer</span>
+        </p>
+
+        <section class="watch-stage" id="watchStage" aria-label="Official trailer player for {{ item.title }}">
+            {% if item.trailer_id %}
+            <div class="watch-frame-wrap">
+                <iframe id="trailerFrame"
+                        src="https://www.youtube-nocookie.com/embed/{{ item.trailer_id }}?rel=0"
+                        title="{{ item.title }} — Official Trailer"
+                        loading="lazy"
+                        referrerpolicy="strict-origin-when-cross-origin"
+                        allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                        allowfullscreen></iframe>
+            </div>
+            {% else %}
+            <div class="empty-state-box">
+                <h2>No official trailer available</h2>
+                <p>We do not have an authorized trailer for this title yet.</p>
+            </div>
+            {% endif %}
+        </section>
+
+        <section class="watch-info">
+            <div class="watch-info-main">
+                <span class="section-label">Official Trailer</span>
+                <h1>{{ item.title }}</h1>
+                <p class="watch-meta">
+                    <span>{{ item.year }}</span>
+                    {% if item.rating %}<span>&#9733; {{ item.rating }}/10</span>{% endif %}
+                    {% if item.runtime %}<span>{{ item.runtime }}</span>{% endif %}
+                    <span>{{ item.genres | join(' · ') }}</span>
+                    <span>{{ 'Web Series' if item.media_type == 'series' else 'Movie' }}</span>
+                </p>
+                <p class="page-subheading">{{ item.overview }}</p>
+                {% if item.director %}<p class="watch-credits"><strong>Director:</strong> {{ item.director }}</p>{% endif %}
+                {% if item.cast %}<p class="watch-credits"><strong>Starring:</strong> {{ item.cast | join(', ') }}</p>{% endif %}
+                <p class="page-note">
+                    Playback is the official trailer hosted by YouTube; picture quality is
+                    selected by YouTube for your connection and is not labelled by INFOJOY.
+                </p>
+                <div class="empty-state-actions profile-actions">
+                    <a href="/title/{{ item.id }}" class="primary-button">Full details</a>
+                    <button type="button" class="secondary-button card-watchlist-btn watch-watchlist-btn"
+                            data-watchlist-id="{{ item.id }}" data-title="{{ item.title }}"
+                            data-poster="{{ item.poster }}" data-year="{{ item.year }}"
+                            data-rating="{{ item.rating }}" data-type="{{ item.media_type }}"
+                            aria-label="Toggle {{ item.title }} in Watchlist">Watchlist</button>
+                    {% if recommended %}
+                    <a href="/watch/{{ recommended[0].id }}" class="secondary-button">Next trailer: {{ recommended[0].title }}</a>
+                    {% endif %}
+                    <button type="button" class="secondary-button" id="watchFullscreenBtn">Fullscreen player</button>
+                </div>
+            </div>
+            <img class="watch-poster" src="{{ item.poster }}" alt="{{ item.title }} poster"
+                 width="240" height="360" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+        </section>
+
+        <section class="watch-sample" aria-label="INFOJOY intro sample player">
+            <h2 class="section-heading">INFOJOY intro sample</h2>
+            <p class="page-note">Our own sample clip, shown with the native player controls (play/pause, seek, volume, subtitles, fullscreen). Keyboard: focus the player, then Space/K to play or pause, arrow keys to seek.</p>
+            <video id="sampleVideo" class="watch-sample-video" controls playsinline preload="metadata"
+                   poster="/static/images/backdrops/interstellar.jpg">
+                <source src="{{ url_for('static', filename='video/infojoy-intro.webm') }}" type="video/webm">
+                <track kind="subtitles" label="English" srclang="en"
+                       src="{{ url_for('static', filename='video/sample-en.vtt') }}">
+                Your browser does not support HTML5 video.
+            </video>
+            <div class="empty-state-actions profile-actions">
+                <button type="button" class="secondary-button" id="sampleSpeedBtn">Speed: 1x</button>
+                <button type="button" class="secondary-button" id="samplePipBtn" hidden>Picture in picture</button>
+            </div>
+        </section>
+
+        {% if recommended %}
+        <h2 class="section-heading">More like this</h2>
+        <div class="discover-grid">
+            {% for rec in recommended %}
+                {{ render_media_card(rec) }}
+            {% endfor %}
+        </div>
+        {% endif %}
+    </main>
+
+    {% include "_footer.html" %}
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    {% include "_download_dock.html" %}
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=75" defer></script>
+    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=75" defer></script>
+    <script src="{{ url_for('static', filename='js/video-player.js') }}?v=75" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=75" defer></script>
+    <script>
+        (function () {
+            var fsBtn = document.getElementById("watchFullscreenBtn");
+            var stage = document.getElementById("watchStage");
+            if (fsBtn && stage && stage.requestFullscreen) {
+                fsBtn.addEventListener("click", function () { stage.requestFullscreen(); });
+            } else if (fsBtn) {
+                fsBtn.hidden = true;
+            }
+            var video = document.getElementById("sampleVideo");
+            var speedBtn = document.getElementById("sampleSpeedBtn");
+            var speeds = [1, 1.25, 1.5, 2, 0.5];
+            var speedIdx = 0;
+            if (video && speedBtn) {
+                speedBtn.addEventListener("click", function () {
+                    speedIdx = (speedIdx + 1) % speeds.length;
+                    video.playbackRate = speeds[speedIdx];
+                    speedBtn.textContent = "Speed: " + speeds[speedIdx] + "x";
+                });
+                video.addEventListener("keydown", function (e) {
+                    if (e.key === "k" || e.key === "K") {
+                        e.preventDefault();
+                        if (video.paused) { video.play(); } else { video.pause(); }
+                    }
+                });
+            }
+            var pipBtn = document.getElementById("samplePipBtn");
+            if (video && pipBtn && document.pictureInPictureEnabled) {
+                pipBtn.hidden = false;
+                pipBtn.addEventListener("click", function () {
+                    if (document.pictureInPictureElement) {
+                        document.exitPictureInPicture();
+                    } else if (video.requestPictureInPicture) {
+                        video.requestPictureInPicture();
+                    }
+                });
+            }
+            window.addEventListener("DOMContentLoaded", function () {
+                if (window.InfojoyCatalog) {
+                    window.InfojoyCatalog.recordHistory({
+                        id: {{ item.id | tojson }},
+                        title: {{ item.title | tojson }},
+                        poster: {{ item.poster | tojson }},
+                        year: {{ item.year | tojson }},
+                        rating: {{ item.rating | tojson }},
+                        media_type: {{ item.media_type | tojson }}
+                    });
+                }
+            });
+        })();
+    </script>
+</body>
+</html>

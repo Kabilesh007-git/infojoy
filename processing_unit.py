@@ -17,9 +17,9 @@ logger = logging.getLogger("infojoy.processor")
 
 # Use lxml when available (5-10x faster than stdlib html.parser)
 try:
-    import lxml  # noqa: F401
+    from lxml import etree as _lxml_etree  # noqa: F401
     _BS_PARSER = "lxml"
-except ImportError:
+except Exception:
     _BS_PARSER = "html.parser"
 
 _REQUEST_TIMEOUT = (5, 10)

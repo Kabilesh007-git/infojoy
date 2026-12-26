@@ -151,9 +151,23 @@
         return btns.length ? '<div class="dl-job-actions">' + btns.join("") + "</div>" : "";
     }
 
+    function localSegmentFractions(pct, status) {
+        var buckets = new Array(SEGMENTS).fill(0);
+        if (status === "completed") return buckets.map(function () { return 1; });
+        if (status === "cancelled") return buckets;
+        var clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+        var filled = (clamped / 100) * SEGMENTS;
+        for (var i = 0; i < SEGMENTS; i++) {
+            buckets[i] = Math.max(0, Math.min(1, filled - i));
+        }
+        return buckets;
+    }
+
     function jobHtml(job) {
-        var pct = job.total > 0 ? Math.min(100, (job.downloaded / job.total) * 100) : 0;
-        var segs = segmentFractions(job.ranges || [], job.doneChunks || new Set(), job.total);
+        var pct = job.status === "cancelled" ? 0 : (job.status === "completed" ? 100 : (job.total > 0 ? Math.min(99.99, (job.downloaded / job.total) * 100) : (Number(job.percentage) || 0)));
+        var segs = (job.ranges && job.ranges.length)
+            ? segmentFractions(job.ranges, job.doneChunks || new Set(), job.total)
+            : localSegmentFractions(pct, job.status);
         if (job.status === "completed") segs = segs.map(function () { return 1; });
         var segHtml = segs.map(function (f) {
             return '<i><b style="width:' + Math.round(f * 100) + '%"></b></i>';
@@ -196,7 +210,7 @@
     function tick(job) {
         var el = document.getElementById("dl-job-" + job.id);
         if (!el) { render(); return; }
-        var pct = job.total > 0 ? Math.min(100, (job.downloaded / job.total) * 100) : 0;
+        var pct = job.status === "cancelled" ? 0 : (job.status === "completed" ? 100 : (job.total > 0 ? Math.min(99.99, (job.downloaded / job.total) * 100) : (Number(job.percentage) || 0)));
         function set(field, value) {
             var node = el.querySelector('[data-field="' + field + '"]');
             if (node && node.textContent !== value) node.textContent = value;
@@ -206,7 +220,9 @@
         set("speed", job.speed > 0 ? formatBytes(job.speed) + "/s" : "—");
         set("eta", job.eta != null ? formatDuration(job.eta) : "—");
         set("elapsed", formatDuration(job.elapsed));
-        var segs = segmentFractions(job.ranges || [], job.doneChunks || new Set(), job.total);
+        var segs = (job.ranges && job.ranges.length)
+            ? segmentFractions(job.ranges, job.doneChunks || new Set(), job.total)
+            : localSegmentFractions(pct, job.status);
         el.querySelectorAll(".dl-segments i b").forEach(function (bar, i) {
             bar.style.width = Math.round((segs[i] || 0) * 100) + "%";
         });
@@ -259,9 +275,15 @@
     function enqueue(opts) {
         var normTitle = String(opts.title || "Movie").trim().toLowerCase();
         var normQual = String(opts.quality || "").trim().toLowerCase();
+        var normContentId = String(opts.contentId || "").trim().toLowerCase();
         var existing = jobs.find(function (j) {
-            return isActive(j) &&
-                j.title.trim().toLowerCase() === normTitle &&
+            if (!isActive(j)) return false;
+            if (opts.serverJobId && j.serverJobId === opts.serverJobId) return true;
+            if (normContentId && j.contentId) {
+                return j.contentId.toLowerCase() === normContentId &&
+                    j.quality.trim().toLowerCase() === normQual;
+            }
+            return j.title.trim().toLowerCase() === normTitle &&
                 j.quality.trim().toLowerCase() === normQual &&
                 (opts.serverJobId ? j.serverJobId === opts.serverJobId : true);
         });
@@ -272,11 +294,12 @@
         }
         var job = {
             id: "job-" + (++seq), title: opts.title || "Movie", quality: opts.quality || "",
+            contentType: opts.contentType || "movie", contentId: opts.contentId || "",
             poster: opts.poster || "", filename: opts.filename || "movie.mp4",
             mode: opts.mode === "local" ? "local" : "web",
             detailsToken: opts.detailsToken || "", directUrl: opts.directUrl || "",
             serverJobId: opts.serverJobId || "",
-            status: "queued", downloaded: 0, total: 0, speed: 0, eta: null, elapsed: 0,
+            status: "queued", downloaded: 0, total: 0, percentage: 0, speed: 0, eta: null, elapsed: 0,
             error: "", modeLabel: opts.mode === "local" ? "Turbo (this device)" : "In-website download",
             ranges: [], doneChunks: new Set(), parts: {}, writable: null, saveUrl: "",
             controllers: new Set(), samples: [], startedAt: 0, elapsedBase: 0,
@@ -470,8 +493,11 @@
     function applyLocalStatus(job, data) {
         job.total = Math.round((Number(data.total) || 0) * 1024 * 1024);
         job.downloaded = Math.round((Number(data.downloaded) || 0) * 1024 * 1024);
+        job.percentage = Number(data.percentage) || 0;
         job.speed = (Number(data.speed) || 0) * 1024 * 1024;
         job.modeLabel = data.mode || "Turbo (this device)";
+        if (data.content_type) job.contentType = data.content_type;
+        if (data.content_id) job.contentId = data.content_id;
         var etaParts = String(data.eta || "").split(":").map(Number);
         job.eta = etaParts.length && etaParts.every(isFinite)
             ? etaParts.reduce(function (acc, n) { return acc * 60 + n; }, 0) : null;
@@ -537,7 +563,18 @@
         setStatus(job, "connecting", "");
         try {
             if (!job.serverJobId) {
-                var data = await postJson("/start_download", { details_token: job.detailsToken });
+                var resp = await fetch("/start_download", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ details_token: job.detailsToken })
+                });
+                var data = await resp.json().catch(function () { return {}; });
+                if (data && data.vercel_mode) {
+                    job.mode = "web";
+                    return runWeb(job);
+                }
+                if (!resp.ok || data.success === false) {
+                    throw new Error(data.error || ("Request failed (HTTP " + resp.status + ")."));
+                }
                 job.serverJobId = data.job_id || "";
             }
             setStatus(job, "downloading", "");

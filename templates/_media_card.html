@@ -1,0 +1,57 @@
+{% macro render_media_card(item) %}
+<article class="media-card" data-media-id="{{ item.id }}">
+    <div class="media-poster-wrap">
+        <a href="/title/{{ item.id }}" aria-label="View {{ item.title }}">
+            <img
+                src="{{ item.poster }}"
+                alt="{{ item.title }} poster"
+                width="500" height="750"
+                loading="lazy"
+                decoding="async"
+                referrerpolicy="no-referrer"
+                onerror="this.onerror=null; this.src='{{ item.backdrop if item.backdrop and item.backdrop.startswith('/static/') else '/static/images/backdrops/interstellar.jpg' }}';"
+            >
+        </a>
+        <div class="media-badges">
+            <span class="media-type-badge">{{ 'SERIES' if item.media_type == 'series' else 'MOVIE' }}</span>
+            {% if item.rating %}
+            <span class="media-rating-badge">&#9733; {{ item.rating }}</span>
+            {% endif %}
+        </div>
+        <div class="media-hover-overlay">
+            <div class="media-card-actions">
+                <a href="/watch/{{ item.id }}" class="card-action-btn" aria-label="Watch the official {{ item.title }} trailer">
+                    <span>&#9654; Trailer</span>
+                </a>
+                <a href="/title/{{ item.id }}" class="card-action-btn card-action-secondary">
+                    <span>Details</span>
+                </a>
+                <button
+                    type="button"
+                    class="card-watchlist-btn"
+                    data-watchlist-id="{{ item.id }}"
+                    data-title="{{ item.title }}"
+                    data-poster="{{ item.poster }}"
+                    data-year="{{ item.year }}"
+                    data-rating="{{ item.rating }}"
+                    data-type="{{ item.media_type }}"
+                    aria-label="Toggle {{ item.title }} in Watchlist"
+                >
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+                    </svg>
+                </button>
+            </div>
+        </div>
+    </div>
+    <a href="/title/{{ item.id }}" class="media-info">
+        <h3 title="{{ item.title }}">{{ item.title }}</h3>
+        <div class="media-meta-line">
+            <span>{{ item.year }}</span>
+            <span>&bull;</span>
+            <span>{{ item.genres[0] if item.genres else 'Cinema' }}</span>
+            {% if item.runtime %}<span>&bull;</span><span>{{ item.runtime }}</span>{% endif %}
+        </div>
+    </a>
+</article>
+{% endmacro %}

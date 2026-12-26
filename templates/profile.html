@@ -1,0 +1,105 @@
+{% from "_media_card.html" import render_media_card %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    {% set page_title = "INFOJOY — My Profile" %}
+    {% set page_description = "Your INFOJOY account, watchlist, viewing history and continue watching." %}
+    {% set canonical_path = "/profile" %}
+    {% set robots = "noindex, nofollow" %}
+    {% include "_head.html" %}
+</head>
+<body>
+    <div class="ambient ambient-purple" aria-hidden="true"></div>
+    <div class="ambient ambient-cyan" aria-hidden="true"></div>
+    {% set active_page = 'profile' %}
+    {% include "_header.html" %}
+
+    <main class="discover-shell">
+        <section class="discover-hero">
+            <span class="section-label">Account</span>
+            <h1>{% if user %}{{ user.display_name or user.username }}{% else %}My Profile{% endif %}</h1>
+            <p class="page-subheading">
+                {% if user %}@{{ user.username }}{% if user.email %} &bull; {{ user.email }}{% endif %}
+                &bull; Preferred quality: {{ user.preferred_quality or 'auto' }}
+                {% else %}Sign in to see your watchlist, viewing history and continue watching.{% endif %}
+            </p>
+            {% if user %}
+            <div class="empty-state-actions profile-actions">
+                <button type="button" class="secondary-button" data-open-profile>Edit profile &amp; preferences</button>
+                <a href="/watchlist" class="secondary-button">Open watchlist ({{ watchlist | length }})</a>
+            </div>
+            {% endif %}
+        </section>
+
+        {% if not user %}
+        <div class="empty-state-box">
+            <h2>Sign in to view your profile</h2>
+            <p>Your watchlist and history are private to your account and never shared with other users.</p>
+            <div class="empty-state-actions">
+                <button type="button" class="primary-button" data-open-profile>Sign in / Register</button>
+                <a href="/discover" class="secondary-button">Browse titles</a>
+            </div>
+        </div>
+        {% else %}
+        <h2 class="section-heading">Continue watching</h2>
+        {% if history %}
+        <div class="history-list">
+            {% for item in history %}
+            <article class="history-row">
+                <a href="/watch/{{ item.id }}" class="history-poster">
+                    <img src="{{ item.poster }}" alt="{{ item.title }} poster" width="72" height="108"
+                         loading="lazy" decoding="async" referrerpolicy="no-referrer">
+                </a>
+                <div class="history-meta">
+                    <h3><a href="/title/{{ item.id }}">{{ item.title }}</a></h3>
+                    <p>{{ item.year }}{% if item.rating %} &bull; &#9733; {{ item.rating }}{% endif %}
+                       &bull; {{ 'Series' if item.media_type == 'series' else 'Movie' }}</p>
+                    {% if item.duration_sec and item.duration_sec > 0 %}
+                    {% set pct = [100, (100 * (item.progress_sec or 0) / item.duration_sec) | round | int] | min %}
+                    <div class="history-progress" role="progressbar" aria-valuenow="{{ pct }}" aria-valuemin="0" aria-valuemax="100" aria-label="Watched {{ pct }} percent">
+                        <span style="width: {{ pct }}%"></span>
+                    </div>
+                    <p class="history-progress-label">{{ pct }}% watched</p>
+                    {% endif %}
+                </div>
+                <a href="/watch/{{ item.id }}" class="primary-button history-resume">Watch trailer</a>
+            </article>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="empty-state-box">
+            <h2>Nothing in progress yet</h2>
+            <p>Titles you open will appear here so you can pick up where you left off.</p>
+            <div class="empty-state-actions">
+                <a href="/discover" class="primary-button">Find something to watch</a>
+            </div>
+        </div>
+        {% endif %}
+
+        <h2 class="section-heading">My watchlist</h2>
+        {% if watchlist %}
+        <div class="discover-grid">
+            {% for item in watchlist %}
+                {{ render_media_card(item) }}
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="empty-state-box">
+            <h2>Your watchlist is empty</h2>
+            <p>Save titles with the bookmark button and they will be collected here.</p>
+            <div class="empty-state-actions">
+                <a href="/movies" class="primary-button">Browse movies</a>
+            </div>
+        </div>
+        {% endif %}
+        {% endif %}
+    </main>
+
+    {% include "_footer.html" %}
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    {% include "_download_dock.html" %}
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=75" defer></script>
+    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=75" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=75" defer></script>
+</body>
+</html>

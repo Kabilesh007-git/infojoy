@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#0D0D0D">
+    <meta name="theme-color" content="#070910">
     <title>INFOJOY — Select Quality | {{ movie }}</title>
     <meta name="description" content="Choose your preferred resolution and edition for {{ movie }} on INFOJOY — Infinity of Joy.">
     <meta name="robots" content="noindex, nofollow">
@@ -12,12 +12,12 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=64">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style1.css') }}?v=64">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=64">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=75">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style1.css') }}?v=75">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=75">
 </head>
 
 <body>
@@ -32,7 +32,7 @@
             <div class="quality-hero">
                 {% if poster %}
                 <div class="quality-poster-wrap">
-                    <img src="{{ poster }}" alt="{{ movie }} poster" class="quality-poster" referrerpolicy="no-referrer" decoding="async" onerror="this.parentElement.style.display='none';">
+                    <img src="{{ poster }}" alt="{{ movie }} poster" class="quality-poster" width="500" height="750" referrerpolicy="no-referrer" decoding="async" onerror="this.parentElement.style.display='none';">
                 </div>
                 {% endif %}
 
@@ -105,8 +105,9 @@
     </main>
 
     {% include "_download_dock.html" %}
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=64" defer></script>
-    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=64" defer></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=75" defer></script>
+    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=75" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=75" defer></script>
     <script>
         (function () {
             const movieBox = document.getElementById("movie");
