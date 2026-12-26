@@ -272,7 +272,10 @@ _JOB_STORE = create_job_store()
 _STORAGE = create_storage_backend(is_vercel=IS_VERCEL)
 _MAX_CONCURRENT_DOWNLOADS = max(1, int(os.getenv("INFOJOY_MAX_CONCURRENT_DOWNLOADS", "24") or "24"))
 _JOB_RETENTION_SECONDS = max(60, int(os.getenv("INFOJOY_JOB_RETENTION_SECONDS", "600") or "600"))
-_MAX_STORED_FINISHED_JOBS = 256
+_MAX_STORED_FINISHED_JOBS = max(64, int(os.getenv("INFOJOY_MAX_STORED_FINISHED_JOBS", "1024") or "1024"))
+_FILES_CACHE_TTL = float(os.getenv("INFOJOY_FILES_CACHE_TTL", "2.0") or "2.0")
+_FILES_CACHE_LOCK = Lock()
+_FILES_CACHE = {"ts": 0.0, "folder": "", "files": []}
 
 
 def _get_owner_id() -> str:
@@ -294,7 +297,8 @@ _DISPLAY_STATUS_MAP = {
     "starting": "Processing",
     "connecting": "Processing",
     "downloading": "Downloading",
-    "cancelling": "Processing",
+    "cancelling": "Cancelling",
+    "finalizing": "Processing",
     "completed": "Completed",
     "error": "Failed",
     "failed": "Failed",
@@ -437,10 +441,28 @@ def _get_owner_latest_status(owner_id: str, movie_key: str = None) -> dict:
             j for j in _download_jobs.values()
             if j["owner_id"] == owner_id and (movie_key is None or j.get("movie_key") == movie_key)
         ]
-    if not owned:
-        return _default_download_status()
-    owned.sort(key=lambda j: j["created_at"], reverse=True)
-    return _snapshot_job_status(owned[0])
+    if owned:
+        owned.sort(key=lambda j: j["created_at"], reverse=True)
+        return _snapshot_job_status(owned[0])
+
+    # Fallback to shared JobStore when not found in local memory (post-restart / multi-instance)
+    try:
+        stored_list = _JOB_STORE.list_owner_snapshots(owner_id, limit=20)
+        for stored in stored_list:
+            if stored.get("_owner_id") and stored.get("_owner_id") != owner_id:
+                continue
+            if movie_key is not None:
+                mk = _movie_job_key(stored.get("movie_name", ""), stored.get("quality", ""))
+                if mk != movie_key:
+                    continue
+            item = dict(stored)
+            item.pop("_owner_id", None)
+            item.setdefault("display_status", _display_status_for(item.get("status")))
+            return item
+    except Exception as exc:
+        logger.debug("JobStore latest-status lookup skipped: %s", exc)
+
+    return _default_download_status()
 
 
 def _get_job_for_owner(job_id: str, owner_id: str):
@@ -457,6 +479,27 @@ def _get_job_for_owner(job_id: str, owner_id: str):
     return job, 200, None
 
 
+def _get_job_snapshot_from_store(job_id: str, owner_id: str):
+    """Look up a job snapshot in shared JobStore with consistent ownership checks.
+
+    Returns (snapshot_dict, http_code, error_message).
+    """
+    try:
+        stored = _JOB_STORE.get_snapshot(job_id)
+    except Exception as exc:
+        logger.debug("JobStore lookup failed for %s: %s", job_id, exc)
+        stored = None
+    if not stored:
+        return None, 404, "Download job not found or expired."
+    stored_owner = stored.get("_owner_id")
+    if stored_owner and stored_owner != owner_id:
+        return None, 403, "You do not have access to this download job."
+    cleaned = dict(stored)
+    cleaned.pop("_owner_id", None)
+    cleaned.setdefault("display_status", _display_status_for(cleaned.get("status")))
+    return cleaned, 200, None
+
+
 def _get_job_status_for_owner(job_id: str, owner_id: str):
     """Return (status_copy, http_code, error_message)."""
     job, code, err = _get_job_for_owner(job_id, owner_id)
@@ -471,8 +514,24 @@ def _format_file_size(size_bytes):
     return f"{size_bytes / (1024 ** 2):.2f} MB"
 
 
-def _list_downloaded_files():
-    return _STORAGE.location_label(), _STORAGE.list_files()
+def _invalidate_files_cache() -> None:
+    with _FILES_CACHE_LOCK:
+        _FILES_CACHE["ts"] = 0.0
+
+
+def _list_downloaded_files(force_refresh: bool = False):
+    now = time.monotonic()
+    if not force_refresh and _FILES_CACHE_TTL > 0:
+        with _FILES_CACHE_LOCK:
+            if _FILES_CACHE["ts"] > 0 and (now - _FILES_CACHE["ts"]) < _FILES_CACHE_TTL:
+                return _FILES_CACHE["folder"], list(_FILES_CACHE["files"])
+    folder = _STORAGE.location_label()
+    files = _STORAGE.list_files()
+    with _FILES_CACHE_LOCK:
+        _FILES_CACHE["ts"] = time.monotonic()
+        _FILES_CACHE["folder"] = folder
+        _FILES_CACHE["files"] = list(files)
+    return folder, files
 
 
 # ============================================================
@@ -483,7 +542,7 @@ _RATE_LOCK = Lock()
 _RATE_BUCKETS = {}
 _RATE_LAST_PRUNE = 0.0
 _RATE_LIMIT_SEARCH = max(5, int(os.getenv("INFOJOY_RATE_LIMIT_SEARCH", "30") or "30"))
-_RATE_LIMIT_PROXY = max(20, int(os.getenv("INFOJOY_RATE_LIMIT_PROXY", "160") or "160"))
+_RATE_LIMIT_PROXY = max(60, int(os.getenv("INFOJOY_RATE_LIMIT_PROXY", "480") or "480"))
 _RATE_LIMIT_DOWNLOAD = max(5, int(os.getenv("INFOJOY_RATE_LIMIT_DOWNLOAD", "20") or "20"))
 _RATE_WINDOW_SEC = 60
 _TRUST_PROXY_HEADERS = IS_VERCEL or os.getenv("INFOJOY_TRUST_PROXY", "0") == "1"
@@ -830,7 +889,7 @@ def favicon():
 
 SITE_URL = os.getenv("INFOJOY_SITE_URL", "https://infojoy.vercel.app").rstrip("/")
 GOOGLE_SITE_VERIFICATION = os.getenv("GOOGLE_SITE_VERIFICATION", "").strip()
-PROXY_MAX_CHUNK_BYTES = 3 * 1024 * 1024  # 3 MB cap to stay safely under Vercel 4.5 MB payload limit
+PROXY_MAX_CHUNK_BYTES = int(3.5 * 1024 * 1024)  # 3.5 MB cap to stay safely under Vercel 4.5 MB payload limit
 
 
 @app.context_processor
@@ -892,7 +951,9 @@ _ROBOTS_TXT_CACHE = None
 @app.route("/robots.txt")
 def robots_txt():
     global _ROBOTS_TXT_CACHE
-    if _ROBOTS_TXT_CACHE is None:
+    with _STATIC_HTML_LOCK:
+        cached = _ROBOTS_TXT_CACHE
+    if cached is None:
         lines = [
             "User-agent: *",
             "Allow: /",
@@ -915,8 +976,10 @@ def robots_txt():
             "",
             f"Sitemap: {SITE_URL}/sitemap.xml",
         ]
-        _ROBOTS_TXT_CACHE = ("\n".join(lines) + "\n").encode("utf-8")
-    return Response(_ROBOTS_TXT_CACHE, mimetype="text/plain; charset=utf-8")
+        cached = ("\n".join(lines) + "\n").encode("utf-8")
+        with _STATIC_HTML_LOCK:
+            _ROBOTS_TXT_CACHE = cached
+    return Response(cached, mimetype="text/plain; charset=utf-8")
 
 
 _SITEMAP_CACHE = {"date": "", "xml": b""}
@@ -925,7 +988,10 @@ _SITEMAP_CACHE = {"date": "", "xml": b""}
 @app.route("/sitemap.xml")
 def sitemap_xml():
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    if _SITEMAP_CACHE["date"] != today or not _SITEMAP_CACHE["xml"]:
+    with _STATIC_HTML_LOCK:
+        cached_date = _SITEMAP_CACHE["date"]
+        cached_xml = _SITEMAP_CACHE["xml"]
+    if cached_date != today or not cached_xml:
         pages = [
             (f"{SITE_URL}/", "daily", "1.0"),
             (f"{SITE_URL}/features", "weekly", "0.8"),
@@ -945,9 +1011,11 @@ def sitemap_xml():
                 "  </url>",
             ])
         xml_parts.append("</urlset>")
-        _SITEMAP_CACHE["date"] = today
-        _SITEMAP_CACHE["xml"] = ("\n".join(xml_parts) + "\n").encode("utf-8")
-    return Response(_SITEMAP_CACHE["xml"], mimetype="application/xml; charset=utf-8")
+        cached_xml = ("\n".join(xml_parts) + "\n").encode("utf-8")
+        with _STATIC_HTML_LOCK:
+            _SITEMAP_CACHE["date"] = today
+            _SITEMAP_CACHE["xml"] = cached_xml
+    return Response(cached_xml, mimetype="application/xml; charset=utf-8")
 
 
 @app.route("/web_stream_chunk")
@@ -970,7 +1038,9 @@ def web_stream_chunk():
         }), 403
 
     target_url = str(token_data["l"]).strip()
-    if not _is_safe_proxy_url(target_url):
+    # Fast syntactic check here; safe_session_request performs full DNS + IP validation on every hop
+    safe_ok, _ = validate_safe_url(target_url, resolve_dns=False)
+    if not safe_ok:
         return jsonify({
             "ok": False,
             "error_code": "ssrf_blocked",
@@ -1059,7 +1129,7 @@ def web_stream_chunk():
             end = start + PROXY_MAX_CHUNK_BYTES - 1
 
         upstream = None
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 upstream = safe_session_request(
                     proxy_session,
@@ -1067,14 +1137,18 @@ def web_stream_chunk():
                     target_url,
                     headers_factory=lambda u: _proxy_headers(u, f"bytes={start}-{end}"),
                     stream=True,
-                    timeout=(10, 40),
+                    timeout=(8, 35),
                 )
+                if upstream.status_code in (429, 502, 503, 504) and attempt < 2:
+                    upstream.close()
+                    time.sleep(0.2 * (attempt + 1))
+                    continue
                 break
             except ValueError:
                 return jsonify({"ok": False, "error": "Media redirect blocked."}), 403
             except requests.RequestException as e:
-                if attempt == 0:
-                    time.sleep(0.15)
+                if attempt < 2:
+                    time.sleep(0.2 * (attempt + 1))
                     continue
                 logger.warning("Proxy stream error: %s", e)
                 return jsonify({"ok": False, "error": "Media stream could not be retrieved."}), 502
@@ -1115,7 +1189,7 @@ def web_stream_chunk():
         bytes_read = 0
         max_len = end - start + 1
         try:
-            for chunk in upstream.iter_content(chunk_size=128 * 1024):
+            for chunk in upstream.iter_content(chunk_size=256 * 1024):
                 if not chunk:
                     continue
                 remaining = max_len - bytes_read
@@ -1412,19 +1486,57 @@ def run_download(job_id: str, target_data):
                 return
             job["downloader"] = downloader
 
+        # Watch external shared JobStore (e.g., Redis) for cross-instance cancel requests
+        stop_watcher = Event()
+        if _JOB_STORE.backend_name != "memory":
+            def _watch_external_cancel():
+                while not stop_watcher.wait(1.0):
+                    if cancel_event.is_set():
+                        return
+                    try:
+                        if _JOB_STORE.is_cancel_requested(job_id):
+                            cancel_event.set()
+                            with job_lock:
+                                if job_status.get("running"):
+                                    job_status["cancel_requested"] = True
+                                    job_status["status"] = "cancelling"
+                                    job_status["speed"] = 0
+                                    job_status["eta"] = "00:00"
+                                    dl_ref = job.get("downloader")
+                                else:
+                                    dl_ref = None
+                            if dl_ref is not None:
+                                try:
+                                    dl_ref.cancel()
+                                except Exception:
+                                    pass
+                            return
+                    except Exception:
+                        continue
+
+            Thread(target=_watch_external_cancel, name=f"infojoy-cw-{job_id[:8]}", daemon=True).start()
+
         try:
-            downloader.download(job_status, job_lock, cancel_event=cancel_event)
-        except TypeError:
-            downloader.download(job_status, job_lock)
+            try:
+                downloader.download(job_status, job_lock, cancel_event=cancel_event)
+            except TypeError:
+                downloader.download(job_status, job_lock)
+        finally:
+            stop_watcher.set()
 
         with job_lock:
-            if cancel_event.is_set() or job_status.get("cancel_requested") or job_status.get("cancelled"):
+            current_state = job_status.get("status")
+            if current_state != "completed" and (cancel_event.is_set() or job_status.get("cancel_requested") or job_status.get("cancelled")):
                 job_status.update({
                     "status": "cancelled",
                     "running": False,
                     "completed": False,
                     "cancelled": True,
                     "cancel_requested": False,
+                    "percentage": 0,
+                    "downloaded": 0,
+                    "speed": 0,
+                    "connections": 0,
                     "error": None,
                     "message": "Download cancelled",
                     "eta": "00:00",
@@ -1448,6 +1560,7 @@ def run_download(job_id: str, target_data):
                     "expires_at": expires_iso,
                     "message": job_status.get("message") or "Download completed",
                 })
+                _invalidate_files_cache()
             elif current_state not in ("error", "cancelled"):
                 job_status.update({
                     "status": "error",
@@ -1679,6 +1792,56 @@ def cancel_download():
     if requested_job_id:
         job, code, err = _get_job_for_owner(requested_job_id, owner_id)
         if err:
+            # Fallback to shared JobStore (Redis / multi-instance / post-restart)
+            if code == 404:
+                stored, store_code, store_err = _get_job_snapshot_from_store(requested_job_id, owner_id)
+                if store_err:
+                    return jsonify({"success": False, "error": store_err}), store_code
+                stored_st = str(stored.get("status") or "").lower()
+                if stored_st == "completed" or stored.get("completed"):
+                    return jsonify({
+                        "success": False,
+                        "status": "completed",
+                        "error": "Download has already completed and cannot be cancelled.",
+                    }), 409
+                if stored_st == "finalizing":
+                    return jsonify({
+                        "success": False,
+                        "status": "finalizing",
+                        "error": "Download is finalizing and can no longer be cancelled.",
+                    }), 409
+                if stored_st == "cancelled" or stored.get("cancelled"):
+                    return jsonify({
+                        "success": True,
+                        "already_cancelled": True,
+                        "status": "cancelled",
+                        "job_id": requested_job_id,
+                        "message": "Download already cancelled",
+                    })
+                if stored_st == "cancelling" or stored.get("cancel_requested"):
+                    try:
+                        _JOB_STORE.request_cancel(requested_job_id)
+                    except Exception as exc:
+                        logger.debug("Cancel flag persistence skipped for %s: %s", requested_job_id, exc)
+                    return jsonify({
+                        "success": True,
+                        "already_cancelled": True,
+                        "status": "cancelling",
+                        "job_id": requested_job_id,
+                        "message": "Cancellation already requested",
+                    })
+                if stored.get("running"):
+                    try:
+                        _JOB_STORE.request_cancel(requested_job_id)
+                    except Exception as exc:
+                        logger.debug("Cancel flag persistence skipped for %s: %s", requested_job_id, exc)
+                    return jsonify({
+                        "success": True,
+                        "job_id": requested_job_id,
+                        "status": "cancelling",
+                        "message": "Cancel requested",
+                    })
+                return jsonify({"success": False, "error": "No download is running"}), 400
             return jsonify({"success": False, "error": err}), code
     else:
         with _jobs_registry_lock:
@@ -1695,11 +1858,38 @@ def cancel_download():
         return jsonify({"success": False, "error": "No download is running"}), 400
 
     downloader_ref = None
+    already_cancelling = False
     with job["lock"]:
+        current_st = str(job["status"].get("status") or "").lower()
+        # Check terminal/non-cancellable states BEFORE running flag to close race windows
+        if current_st == "completed" or job["status"].get("completed"):
+            return jsonify({
+                "success": False,
+                "status": "completed",
+                "error": "Download has already completed and cannot be cancelled.",
+            }), 409
+        if current_st == "finalizing":
+            return jsonify({
+                "success": False,
+                "status": "finalizing",
+                "error": "Download is finalizing and can no longer be cancelled.",
+            }), 409
+        if current_st == "cancelled" or job["status"].get("cancelled"):
+            return jsonify({
+                "success": True,
+                "already_cancelled": True,
+                "status": "cancelled",
+                "job_id": job["id"],
+                "message": "Download already cancelled",
+            })
         if not job["status"].get("running"):
             return jsonify({"success": False, "error": "No download is running"}), 400
+        if current_st == "cancelling" or job["status"].get("cancel_requested"):
+            already_cancelling = True
         job["status"]["cancel_requested"] = True
         job["status"]["status"] = "cancelling"
+        job["status"]["speed"] = 0
+        job["status"]["eta"] = "00:00"
         job["status"]["message"] = "Cancelling download..."
         job["cancel_event"].set()
         downloader_ref = job.get("downloader")
@@ -1716,6 +1906,15 @@ def cancel_download():
             downloader_ref.cancel()
         except Exception:
             pass
+
+    if already_cancelling:
+        return jsonify({
+            "success": True,
+            "already_cancelled": True,
+            "status": "cancelling",
+            "job_id": job_id,
+            "message": "Cancellation already requested",
+        })
 
     return jsonify({
         "success": True,
@@ -1738,12 +1937,11 @@ def get_download_status():
             return jsonify(status_copy)
         # Fallback to shared JobStore when job is missing from local memory (multi-instance / post-restart)
         if code == 404:
-            stored = _JOB_STORE.get_snapshot(job_id)
-            if stored:
-                if stored.get("_owner_id") and stored.get("_owner_id") != owner_id:
-                    return jsonify({"success": False, "error": "You do not have access to this download job."}), 403
-                stored.pop("_owner_id", None)
+            stored, store_code, store_err = _get_job_snapshot_from_store(job_id, owner_id)
+            if not store_err:
                 return jsonify(stored)
+            if store_code == 403:
+                return jsonify({"success": False, "error": store_err}), 403
             return jsonify({
                 "success": False,
                 "status": "expired",
@@ -1766,12 +1964,11 @@ def status():
         job, code, err = _get_job_for_owner(job_id, owner_id)
         if err:
             if code == 404:
-                stored = _JOB_STORE.get_snapshot(job_id)
-                if stored:
-                    if stored.get("_owner_id") and stored.get("_owner_id") != owner_id:
-                        return jsonify({"success": False, "error": "You do not have access to this download job."}), 403
-                    current_status = dict(stored)
-                    current_status.pop("_owner_id", None)
+                stored, store_code, store_err = _get_job_snapshot_from_store(job_id, owner_id)
+                if not store_err:
+                    current_status = stored
+                elif store_code == 403:
+                    return jsonify({"success": False, "error": store_err}), 403
                 else:
                     return jsonify({
                         "success": False,
@@ -1927,9 +2124,29 @@ def download_file(filename):
 def delete_file():
     payload = request.get_json(silent=True) or request.form or {}
     filename = (payload.get("filename") or "").strip()
-    ok, code, msg = _STORAGE.delete(filename)
+    ok_name, safe_name = is_safe_filename(filename)
+    if not ok_name:
+        return jsonify({"success": False, "error": "Invalid filename."}), 400
+
+    # Guard against deleting another user's file or an actively downloading file
+    owner_id = _get_owner_id()
+    with _jobs_registry_lock:
+        owners_for_file = set()
+        for job in _download_jobs.values():
+            with job["lock"]:
+                base = job["status"].get("file_basename") or ""
+                is_running = bool(job["status"].get("running"))
+            if base == safe_name:
+                if is_running:
+                    return jsonify({"success": False, "error": "Cannot delete a file while a download is active."}), 409
+                owners_for_file.add(job["owner_id"])
+    if owners_for_file and owner_id not in owners_for_file:
+        return jsonify({"success": False, "error": "You do not have permission to delete this file."}), 403
+
+    ok, code, msg = _STORAGE.delete(safe_name)
     if not ok:
         return jsonify({"success": False, "error": msg}), code
+    _invalidate_files_cache()
     return jsonify({"success": True, "message": msg})
 
 

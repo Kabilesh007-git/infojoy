@@ -26,8 +26,8 @@
     "use strict";
 
     var MAX_CONCURRENT = 2;
-    var CHUNK_BYTES = 2 * 1024 * 1024;      // under the proxy's 3 MB cap
-    var WORKERS_PER_JOB = 4;
+    var CHUNK_BYTES = Math.floor(2.5 * 1024 * 1024); // 2.5 MB — safely under the proxy's 3.5 MB cap
+    var WORKERS_PER_JOB = 6;
     var MAX_BLOB_BYTES = 450 * 1024 * 1024; // in-memory fallback ceiling
     var SEGMENTS = 8;
 
@@ -90,11 +90,11 @@
             .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     }
     function isActive(job) {
-        return ["queued", "connecting", "downloading", "paused"].indexOf(job.status) !== -1;
+        return ["queued", "connecting", "downloading", "cancelling", "finalizing", "paused"].indexOf(job.status) !== -1;
     }
     function runningCount() {
         return jobs.filter(function (j) {
-            return j.status === "connecting" || j.status === "downloading";
+            return j.status === "connecting" || j.status === "downloading" || j.status === "finalizing";
         }).length;
     }
     function notify(job) {
@@ -112,6 +112,7 @@
     /* ---------- dock rendering ---------- */
     var STATE_LABELS = {
         queued: "Queued", connecting: "Connecting", downloading: "Downloading",
+        cancelling: "Cancelling", finalizing: "Finalizing",
         paused: "Paused", completed: "Completed", failed: "Failed", cancelled: "Cancelled"
     };
 
@@ -123,6 +124,10 @@
         }
         if (job.status === "downloading" || job.status === "connecting") {
             btn("pause", "Pause"); btn("cancel", "Cancel", "danger");
+        } else if (job.status === "cancelling") {
+            btns.push('<button type="button" class="dl-act danger" disabled>Cancelling…</button>');
+        } else if (job.status === "finalizing") {
+            btns.push('<button type="button" class="dl-act" disabled>Finalizing…</button>');
         } else if (job.status === "queued") {
             btn("cancel", "Cancel", "danger");
         } else if (job.status === "paused") {
@@ -213,7 +218,12 @@
     function setStatus(job, status, error) {
         job.status = status;
         if (error !== undefined) job.error = error;
-        if (status !== "downloading" && status !== "connecting") job.speed = 0;
+        if (status !== "downloading" && status !== "connecting") {
+            job.speed = 0;
+            if (status === "cancelled" || status === "failed" || status === "completed") {
+                job.eta = 0;
+            }
+        }
         render();
         notify(job);
     }
@@ -247,6 +257,19 @@
         }
     }
     function enqueue(opts) {
+        var normTitle = String(opts.title || "Movie").trim().toLowerCase();
+        var normQual = String(opts.quality || "").trim().toLowerCase();
+        var existing = jobs.find(function (j) {
+            return isActive(j) &&
+                j.title.trim().toLowerCase() === normTitle &&
+                j.quality.trim().toLowerCase() === normQual &&
+                (opts.serverJobId ? j.serverJobId === opts.serverJobId : true);
+        });
+        if (existing) {
+            openDock();
+            notify(existing);
+            return existing;
+        }
         var job = {
             id: "job-" + (++seq), title: opts.title || "Movie", quality: opts.quality || "",
             poster: opts.poster || "", filename: opts.filename || "movie.mp4",
@@ -256,7 +279,8 @@
             status: "queued", downloaded: 0, total: 0, speed: 0, eta: null, elapsed: 0,
             error: "", modeLabel: opts.mode === "local" ? "Turbo (this device)" : "In-website download",
             ranges: [], doneChunks: new Set(), parts: {}, writable: null, saveUrl: "",
-            controllers: new Set(), samples: [], startedAt: 0, elapsedBase: 0, pollTimer: null
+            controllers: new Set(), samples: [], startedAt: 0, elapsedBase: 0,
+            pollTimer: null, pollGen: 0, cancelRequested: false
         };
         jobs.unshift(job);
         render(); notify(job); openDock(); pump();
@@ -336,8 +360,8 @@
                     credentials: job.direct ? "omit" : "same-origin",
                     cache: "no-store"
                 });
-                if (resp.status === 429 || resp.status === 503) {
-                    var retryAfter = Math.min(30, parseInt(resp.headers.get("Retry-After") || "2", 10) || 2);
+                if (resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504) {
+                    var retryAfter = Math.min(30, parseInt(resp.headers.get("Retry-After") || "1", 10) || 1);
                     var busy = await resp.json().catch(function () { return {}; });
                     attempts++;
                     if (attempts >= 5) throw new Error(busy.error || "Server is busy. Please retry shortly.");
@@ -458,10 +482,22 @@
         if (data.file_basename) job.saveUrl = "/download_file/" + encodeURIComponent(data.file_basename);
         var status = String(data.status || "").toLowerCase();
         if (status === "completed" || data.completed) { setStatus(job, "completed", ""); return "done"; }
-        if (status === "cancelled") {
+        if (status === "cancelled" || data.cancelled) {
             if (job.pauseRequested) { job.pauseRequested = false; setStatus(job, "paused", ""); }
-            else setStatus(job, "cancelled", "");
+            else {
+                job.downloaded = 0; job.speed = 0; job.eta = 0; job.cancelRequested = false;
+                setStatus(job, "cancelled", "");
+            }
             return "done";
+        }
+        if (status === "cancelling") {
+            job.speed = 0; job.eta = 0;
+            if (job.status !== "cancelling") setStatus(job, "cancelling", ""); else tick(job);
+            return "active";
+        }
+        if (status === "finalizing") {
+            if (job.status !== "finalizing") setStatus(job, "finalizing", ""); else tick(job);
+            return "active";
         }
         if (status === "error" || status === "failed" || status === "expired") {
             setStatus(job, "failed", data.error || data.message || "Download failed.");
@@ -470,26 +506,30 @@
         if (job.status !== "downloading") setStatus(job, "downloading", ""); else tick(job);
         return "active";
     }
-    async function pollLocal(job) {
-        if (job.status !== "downloading" && job.status !== "connecting") return;
+    async function pollLocal(job, expectedGen) {
+        if (expectedGen !== undefined && expectedGen !== job.pollGen) return;
+        if (["downloading", "connecting", "cancelling", "finalizing"].indexOf(job.status) === -1) return;
+        var myGen = expectedGen !== undefined ? expectedGen : job.pollGen;
         try {
             var url = "/download_status" + (job.serverJobId
                 ? "?job_id=" + encodeURIComponent(job.serverJobId) : "");
             var resp = await fetch(url, { cache: "no-store" });
+            if (myGen !== job.pollGen) return;
             var data = await resp.json().catch(function () { return {}; });
             if (!resp.ok) throw new Error(data.error || "Download job expired. Start again.");
             job.pollFailures = 0;
             if (applyLocalStatus(job, data) === "active") {
-                job.pollTimer = setTimeout(function () { pollLocal(job); },
-                    document.hidden ? 2500 : 750);
+                var interval = job.status === "cancelling" ? 350 : (document.hidden ? 4000 : 1000);
+                job.pollTimer = setTimeout(function () { pollLocal(job, myGen); }, interval);
             } else { pump(); }
         } catch (err) {
+            if (myGen !== job.pollGen) return;
             job.pollFailures = (job.pollFailures || 0) + 1;
             if (job.pollFailures >= 5) {
                 setStatus(job, "failed", err.message || "Lost connection to the download service.");
                 pump();
             } else {
-                job.pollTimer = setTimeout(function () { pollLocal(job); }, 1500 * job.pollFailures);
+                job.pollTimer = setTimeout(function () { pollLocal(job, myGen); }, 1500 * job.pollFailures);
             }
         }
     }
@@ -526,17 +566,42 @@
         }
     }
     async function cancelJob(job) {
+        if (!job) return;
+        if (job.pollTimer) { clearTimeout(job.pollTimer); job.pollTimer = null; }
+        job.pollGen = (job.pollGen || 0) + 1;
+        job.speed = 0;
+        job.eta = 0;
+
         if (job.mode === "web") {
             setStatus(job, "cancelled", "");
             abortInFlight(job);
             if (job.writable) { try { await job.writable.abort(); } catch (e) { /* ignore */ } job.writable = null; }
             job.parts = {}; job.doneChunks.clear(); job.downloaded = 0; job.ranges = []; job.total = 0;
             render(); pump();
-        } else if (job.status === "queued" || job.status === "paused") {
+        } else if (job.status === "queued" || job.status === "paused" || !job.serverJobId) {
+            job.downloaded = 0;
             setStatus(job, "cancelled", ""); pump();
+        } else if (job.status === "completed" || job.status === "cancelled") {
+            return;
         } else {
-            try { await postJson("/cancel_download", { job_id: job.serverJobId }); }
-            catch (err) { setStatus(job, "failed", err.message); }
+            job.cancelRequested = true;
+            setStatus(job, "cancelling", "");
+            try {
+                var data = await postJson("/cancel_download", { job_id: job.serverJobId });
+                if (data.already_cancelled || data.status === "cancelled") {
+                    job.downloaded = 0; job.cancelRequested = false;
+                    setStatus(job, "cancelled", ""); pump();
+                } else {
+                    pollLocal(job, job.pollGen);
+                }
+            } catch (err) {
+                job.cancelRequested = false;
+                if (String(err.message || "").toLowerCase().indexOf("completed") !== -1) {
+                    pollLocal(job, job.pollGen);
+                } else {
+                    setStatus(job, "failed", err.message);
+                }
+            }
         }
     }
     async function resumeJob(job) {
@@ -580,7 +645,21 @@
 
     render();
     window.InfojoyDownloads = {
-        enqueue: enqueue, open: openDock, close: closeDock,
+        enqueue: enqueue,
+        open: openDock,
+        close: closeDock,
+        cancel: function (jobId) {
+            var job = jobs.find(function (j) { return j.id === jobId; });
+            if (job) return cancelJob(job);
+        },
+        pause: function (jobId) {
+            var job = jobs.find(function (j) { return j.id === jobId; });
+            if (job) return pauseJob(job);
+        },
+        resume: function (jobId) {
+            var job = jobs.find(function (j) { return j.id === jobId; });
+            if (job) return resumeJob(job);
+        },
         onUpdate: function (fn) { listeners.push(fn); },
         jobs: function () { return jobs.slice(); }
     };

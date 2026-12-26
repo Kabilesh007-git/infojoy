@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -249,6 +250,216 @@ class TestDownloadSystem(unittest.TestCase):
             self.assertEqual(r2.status_code, 200)
             self.assertEqual(r1.get_json()["job_id"], r2.get_json()["job_id"])
             hold_ev.set()
+
+    def test_cancel_completed_returns_409_and_double_cancel_idempotent(self):
+        token = web._serialize_details(
+            movie="CancelEdge Film",
+            quality="720p",
+            poster=None,
+            bg_poster=None,
+            details={"Movie": "CancelEdge Film"},
+            final_link="https://example.com/edge.mp4",
+            qualities=["720p"],
+        )
+        done_ev = threading.Event()
+
+        def _instant_complete(self_dl, status_data, lock, cancel_event=None):
+            with lock:
+                status_data.update({
+                    "status": "completed",
+                    "running": False,
+                    "completed": True,
+                    "cancelled": False,
+                    "percentage": 100,
+                    "file_basename": "CancelEdge Film (720p).mp4",
+                })
+            done_ev.set()
+
+        with (
+            patch.object(web, "IS_VERCEL", False),
+            patch.object(web.MovieDownloader, "download", _instant_complete),
+        ):
+            r_start = self.client.post("/start_download", json={"details_token": token})
+            self.assertEqual(r_start.status_code, 200)
+            jid = r_start.get_json()["job_id"]
+            self.assertTrue(done_ev.wait(timeout=2.0))
+            # Allow run_download wrapper to finish updating state
+            for _ in range(20):
+                if not self.client.get(f"/download_status?job_id={jid}").get_json().get("running"):
+                    break
+                threading.Event().wait(0.02)
+
+            r_cancel_done = self.client.post("/cancel_download", json={"job_id": jid})
+            self.assertEqual(r_cancel_done.status_code, 409)
+            self.assertFalse(r_cancel_done.get_json()["success"])
+
+        # Double-cancel on an already-cancelled in-memory job (within retention window) is idempotent (200)
+        jid_c = "e" * 32
+        now = time.time()
+        with web._jobs_registry_lock:
+            web._download_jobs[jid_c] = {
+                "id": jid_c,
+                "owner_id": "idem-owner",
+                "lock": threading.Lock(),
+                "status": {**web._default_download_status(jid_c), "status": "cancelled", "cancelled": True, "running": False},
+                "cancel_event": threading.Event(),
+                "downloader": None,
+                "details_token": token,
+                "movie_key": "canceledge::720p",
+                "qualities": ["720p"],
+                "created_at": now,
+                "finished_at": now,
+            }
+        try:
+            with self.client.session_transaction() as sess:
+                sess["infojoy_uid"] = "idem-owner"
+            r_double = self.client.post("/cancel_download", json={"job_id": jid_c})
+            self.assertEqual(r_double.status_code, 200)
+            self.assertTrue(r_double.get_json()["success"])
+            self.assertTrue(r_double.get_json().get("already_cancelled"))
+        finally:
+            with web._jobs_registry_lock:
+                web._download_jobs.pop(jid_c, None)
+
+    def test_cancel_download_matrix_and_job_store_fallback(self):
+        # Unknown job ID -> 404
+        r_missing = self.client.post("/cancel_download", json={"job_id": "9" * 32})
+        self.assertEqual(r_missing.status_code, 404)
+
+        # Invalid job ID -> 400
+        r_bad = self.client.post("/cancel_download", json={"job_id": "not-hex"})
+        self.assertEqual(r_bad.status_code, 400)
+
+        # In-memory finalizing job -> 409; cancelling job repeated cancel -> 200 already_cancelled; other owner -> 403
+        now = time.time()
+        jid_fin = "1" * 32
+        jid_ing = "2" * 32
+        with web._jobs_registry_lock:
+            web._download_jobs[jid_fin] = {
+                "id": jid_fin,
+                "owner_id": "matrix-owner",
+                "lock": threading.Lock(),
+                "status": {**web._default_download_status(jid_fin), "status": "finalizing", "running": True},
+                "cancel_event": threading.Event(),
+                "downloader": None,
+                "details_token": "",
+                "movie_key": "fin::720p",
+                "qualities": ["720p"],
+                "created_at": now,
+                "finished_at": None,
+            }
+            web._download_jobs[jid_ing] = {
+                "id": jid_ing,
+                "owner_id": "matrix-owner",
+                "lock": threading.Lock(),
+                "status": {**web._default_download_status(jid_ing), "status": "cancelling", "cancel_requested": True, "running": True},
+                "cancel_event": threading.Event(),
+                "downloader": None,
+                "details_token": "",
+                "movie_key": "ing::720p",
+                "qualities": ["720p"],
+                "created_at": now,
+                "finished_at": None,
+            }
+        try:
+            with self.client.session_transaction() as sess:
+                sess["infojoy_uid"] = "matrix-owner"
+            self.assertEqual(self.client.post("/cancel_download", json={"job_id": jid_fin}).status_code, 409)
+            r_ing = self.client.post("/cancel_download", json={"job_id": jid_ing})
+            self.assertEqual(r_ing.status_code, 200)
+            self.assertTrue(r_ing.get_json().get("already_cancelled"))
+
+            with self.client.session_transaction() as sess:
+                sess["infojoy_uid"] = "other-matrix-user"
+            self.assertEqual(self.client.post("/cancel_download", json={"job_id": jid_ing}).status_code, 403)
+        finally:
+            with web._jobs_registry_lock:
+                web._download_jobs.pop(jid_fin, None)
+                web._download_jobs.pop(jid_ing, None)
+
+        # Shared JobStore fallback (only in _JOB_STORE, simulating Redis / multi-instance / post-eviction)
+        jid_store_cancelled = "3" * 32
+        jid_store_completed = "4" * 32
+        jid_store_finalizing = "5" * 32
+        jid_store_active = "6" * 32
+        jid_store_other = "7" * 32
+        web._JOB_STORE.save_snapshot(jid_store_cancelled, "store-owner", {"job_id": jid_store_cancelled, "status": "cancelled", "cancelled": True, "running": False, "_owner_id": "store-owner"}, ttl=120)
+        web._JOB_STORE.save_snapshot(jid_store_completed, "store-owner", {"job_id": jid_store_completed, "status": "completed", "completed": True, "running": False, "_owner_id": "store-owner"}, ttl=120)
+        web._JOB_STORE.save_snapshot(jid_store_finalizing, "store-owner", {"job_id": jid_store_finalizing, "status": "finalizing", "running": True, "_owner_id": "store-owner"}, ttl=120)
+        web._JOB_STORE.save_snapshot(jid_store_active, "store-owner", {"job_id": jid_store_active, "status": "downloading", "running": True, "_owner_id": "store-owner"}, ttl=120)
+        web._JOB_STORE.save_snapshot(jid_store_other, "someone-else", {"job_id": jid_store_other, "status": "downloading", "running": True, "_owner_id": "someone-else"}, ttl=120)
+
+        with self.client.session_transaction() as sess:
+            sess["infojoy_uid"] = "store-owner"
+
+        r_sc = self.client.post("/cancel_download", json={"job_id": jid_store_cancelled})
+        self.assertEqual(r_sc.status_code, 200)
+        self.assertTrue(r_sc.get_json().get("already_cancelled"))
+
+        self.assertEqual(self.client.post("/cancel_download", json={"job_id": jid_store_completed}).status_code, 409)
+        self.assertEqual(self.client.post("/cancel_download", json={"job_id": jid_store_finalizing}).status_code, 409)
+
+        r_sa = self.client.post("/cancel_download", json={"job_id": jid_store_active})
+        self.assertEqual(r_sa.status_code, 200)
+        self.assertTrue(web._JOB_STORE.is_cancel_requested(jid_store_active))
+
+        self.assertEqual(self.client.post("/cancel_download", json={"job_id": jid_store_other}).status_code, 403)
+
+    def test_delete_file_protects_other_owners_file(self):
+        jid = "f" * 32
+        fname = "ProtectedMovie (1080p).mp4"
+        now = time.time()
+        with web._jobs_registry_lock:
+            web._download_jobs[jid] = {
+                "id": jid,
+                "owner_id": "real-owner-xyz",
+                "lock": threading.Lock(),
+                "status": {**web._default_download_status(jid), "status": "completed", "completed": True, "running": False, "file_basename": fname},
+                "cancel_event": threading.Event(),
+                "downloader": None,
+                "details_token": "",
+                "movie_key": "protected::1080p",
+                "qualities": ["1080p"],
+                "created_at": now,
+                "finished_at": now,
+            }
+        try:
+            with self.client.session_transaction() as sess:
+                sess["infojoy_uid"] = "attacker-owner-abc"
+            r = self.client.post("/delete_file", json={"filename": fname})
+            self.assertEqual(r.status_code, 403)
+            self.assertFalse(r.get_json()["success"])
+        finally:
+            with web._jobs_registry_lock:
+                web._download_jobs.pop(jid, None)
+
+    def test_proxy_chunk_cap_and_rate_limit_headroom(self):
+        self.assertLessEqual(web.PROXY_MAX_CHUNK_BYTES, 4 * 1024 * 1024)
+        self.assertGreaterEqual(web._RATE_LIMIT_PROXY, 480)
+        token = web._serialize_details(
+            movie="SSRF Film",
+            quality="720p",
+            poster=None,
+            bg_poster=None,
+            details={},
+            final_link="http://127.0.0.1/internal.mp4",
+            qualities=["720p"],
+        )
+        r_ssrf = self.client.get(f"/web_stream_chunk?t={token}&probe=1")
+        self.assertEqual(r_ssrf.status_code, 403)
+        self.assertEqual(r_ssrf.get_json()["error_code"], "ssrf_blocked")
+
+        safe_token = web._serialize_details(
+            movie="BadRange Film",
+            quality="720p",
+            poster=None,
+            bg_poster=None,
+            details={},
+            final_link="https://example.com/movie.mp4",
+            qualities=["720p"],
+        )
+        r_range = self.client.get(f"/web_stream_chunk?t={safe_token}")
+        self.assertEqual(r_range.status_code, 400)
 
 
 if __name__ == "__main__":

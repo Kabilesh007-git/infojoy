@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#08090d">
+    <meta name="theme-color" content="#0D0D0D">
     <title>INFOJOY | {{ movie }}</title>
     <meta name="description" content="Explore details and download options for {{ movie }} on INFOJOY — Infinity of Joy.">
     <meta name="robots" content="noindex, nofollow">
@@ -12,12 +12,12 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900;1,62..125,100..900&family=IBM+Plex+Mono:wght@400;500&family=Source+Sans+3:ital,wght@0,300..700;1,300..700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=63">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style3.css') }}?v=63">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=63">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=64">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style3.css') }}?v=64">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=64">
 </head>
 
 <body>
@@ -293,8 +293,8 @@
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
     {% include "_download_dock.html" %}
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=63" defer></script>
-    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=63" defer></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=64" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=64" defer></script>
     <script>
         const IS_VERCEL = {{ 'true' if is_vercel else 'false' }};
         const MOVIE_DOWNLOAD_URL = {{ (link or '') | tojson }};
@@ -382,52 +382,76 @@
         }
         function syncCard(job) {
             if (!job || job !== currentJob) return;
-            const pct = job.total > 0 ? Math.min(100, (job.downloaded / job.total) * 100) : 0;
+            const st = String(job.status || "idle").toLowerCase();
+            const isCancelled = st === "cancelled";
+            const isCompleted = st === "completed";
+            const isFailed = st === "failed" || st === "error";
+            const isRunning = ["downloading", "connecting", "queued", "cancelling", "finalizing"].includes(st);
+            const pct = isCancelled ? 0 : (isCompleted ? 100 : (job.total > 0 ? Math.min(100, (job.downloaded / job.total) * 100) : 0));
             const labels = { queued: "Queued", connecting: "Connecting", downloading: "Downloading",
+                cancelling: "Cancelling", finalizing: "Finalizing",
                 paused: "Paused", completed: "Completed", failed: "Failed", cancelled: "Cancelled" };
             const titles = { queued: "Queued in downloads panel", connecting: "Connecting to media server…",
-                downloading: "Downloading inside INFOJOY…", paused: "Download paused",
+                downloading: "Downloading inside INFOJOY…", cancelling: "Cancelling download…",
+                finalizing: "Finalizing file…", paused: "Download paused",
                 completed: "Download completed!", failed: "Download failed", cancelled: "Download cancelled" };
-            document.getElementById("statusBadgeText").textContent = labels[job.status] || job.status;
-            document.getElementById("downloadTitle").textContent = titles[job.status] || "Processing";
+
+            const pill = document.getElementById("statusPill");
+            if (pill) pill.className = "status-pill status-" + st;
+            document.getElementById("statusBadgeText").textContent = labels[st] || st;
+            document.getElementById("downloadTitle").textContent = titles[st] || "Processing";
             document.getElementById("downloadMode").textContent = job.modeLabel || "";
             document.getElementById("downloadPercentage").textContent = pct.toFixed(2) + "%";
             const bar = document.getElementById("progressBar");
             bar.style.width = pct + "%";
-            bar.classList.toggle("is-active", job.status === "downloading");
+            bar.classList.toggle("is-active", st === "downloading" || st === "connecting" || st === "finalizing");
+            bar.classList.toggle("is-completed", isCompleted);
+            bar.classList.toggle("is-cancelled", isCancelled);
+            bar.classList.toggle("is-failed", isFailed);
             document.getElementById("progressTrack").setAttribute("aria-valuenow", String(Math.round(pct)));
             document.getElementById("speed").textContent =
-                (job.speed > 0 ? (job.speed / 1048576).toFixed(2) : "0.00") + " MB/s";
-            document.getElementById("downloaded").textContent =
-                fmtBytes(job.downloaded) + (job.total ? " / " + fmtBytes(job.total) : "");
+                (!isCancelled && !isCompleted && !isFailed && job.speed > 0 ? (job.speed / 1048576).toFixed(2) : "0.00") + " MB/s";
+            document.getElementById("downloaded").textContent = isCancelled
+                ? "0.00 MB"
+                : (fmtBytes(job.downloaded) + (job.total ? " / " + fmtBytes(job.total) : ""));
             document.getElementById("elapsed").textContent = fmtDuration(job.elapsed);
-            document.getElementById("eta").textContent = job.eta != null ? fmtDuration(job.eta) : "00:00";
-            const active = ["queued", "connecting", "downloading", "paused"].includes(job.status);
+            document.getElementById("eta").textContent = (isCancelled || isCompleted || isFailed)
+                ? "00:00"
+                : (job.eta != null ? fmtDuration(job.eta) : "00:00");
+            const active = ["queued", "connecting", "downloading", "cancelling", "finalizing", "paused"].includes(st);
             if (downloadBtn) {
                 downloadBtn.disabled = active;
-                downloadBtn.querySelector("span").textContent = active ? "Downloading…"
-                    : job.status === "completed" ? "Download again"
-                    : job.status === "failed" || job.status === "cancelled" ? "Retry download"
+                downloadBtn.querySelector("span").textContent = st === "cancelling" ? "Cancelling…"
+                    : active ? "Downloading…"
+                    : isCompleted ? "Download again"
+                    : (isFailed || isCancelled) ? "Retry download"
                     : (IS_VERCEL ? "Download in INFOJOY" : "Start Turbo Download");
             }
             if (pauseBtn) {
-                pauseBtn.style.display = ["downloading", "connecting", "paused"].includes(job.status)
+                pauseBtn.style.display = ["downloading", "connecting", "paused"].includes(st)
                     ? "inline-flex" : "none";
-                pauseBtn.querySelector("span").textContent = job.status === "paused" ? "Resume" : "Pause";
+                pauseBtn.querySelector("span").textContent = st === "paused" ? "Resume" : "Pause";
             }
-            if (cancelBtn) cancelBtn.style.display = active ? "inline-flex" : "none";
+            if (cancelBtn) {
+                cancelBtn.style.display = ["queued", "connecting", "downloading", "paused", "cancelling"].includes(st)
+                    ? "inline-flex" : "none";
+                cancelBtn.disabled = st === "cancelling";
+                const cSpan = cancelBtn.querySelector("span");
+                if (cSpan) cSpan.textContent = st === "cancelling" ? "Cancelling…" : "Cancel";
+            }
             if (saveFileBtn) {
-                if (job.status === "completed" && job.saveUrl) {
+                if (isCompleted && job.saveUrl) {
                     saveFileBtn.href = job.saveUrl;
                     saveFileBtn.setAttribute("download", job.filename);
                     saveFileBtn.style.display = "inline-flex";
                 } else saveFileBtn.style.display = "none";
             }
-            if (job.status === "failed") setFeedback(job.error || "Download failed.", "error");
-            else if (job.status === "completed") setFeedback(
-                job.saveUrl ? "Finished — use Save file to store it on your device."
+            if (isFailed) setFeedback(job.error || "Download failed.", "error");
+            else if (isCompleted) setFeedback(
+                job.saveUrl ? "Finished — use Save to Device to keep a copy."
                             : "Saved to your device.", "success");
-            else if (job.status === "cancelled") setFeedback("Download was cancelled.", "info");
+            else if (isCancelled) setFeedback("Download was cancelled and partial data was cleared.", "info");
+            else if (st === "cancelling") setFeedback("Stopping active workers and cleaning up partial files…", "info");
             else setFeedback("", "");
         }
 
@@ -442,14 +466,13 @@
         }
         if (downloadBtn) downloadBtn.addEventListener("click", startDownload);
         if (pauseBtn) pauseBtn.addEventListener("click", function () {
-            const btn = document.querySelector(
-                `#dl-job-${currentJob && currentJob.id} [data-action="${currentJob && currentJob.status === "paused" ? "resume" : "pause"}"]`);
-            if (btn) btn.click(); else if (window.InfojoyDownloads) window.InfojoyDownloads.open();
+            if (!window.InfojoyDownloads || !currentJob) return;
+            if (currentJob.status === "paused") window.InfojoyDownloads.resume(currentJob.id);
+            else window.InfojoyDownloads.pause(currentJob.id);
         });
         if (cancelBtn) cancelBtn.addEventListener("click", function () {
-            const btn = document.querySelector(
-                `#dl-job-${currentJob && currentJob.id} [data-action="cancel"]`);
-            if (btn) btn.click();
+            if (!window.InfojoyDownloads || !currentJob) return;
+            window.InfojoyDownloads.cancel(currentJob.id);
         });
 
         /* Manager script is deferred; wire up once it is ready, and adopt

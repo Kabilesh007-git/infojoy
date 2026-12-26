@@ -53,7 +53,7 @@ class InMemoryJobStore(BaseJobStore):
 
     backend_name = "memory"
 
-    def __init__(self, max_entries: int = 512):
+    def __init__(self, max_entries: int = 2048):
         self._lock = threading.Lock()
         self._jobs: dict[str, tuple[float, str, dict]] = {}
         self._cancels: dict[str, float] = {}

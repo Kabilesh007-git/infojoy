@@ -4,6 +4,7 @@ import logging
 import os
 import queue
 import random
+import socket
 import threading
 import time
 import uuid
@@ -62,12 +63,13 @@ class MovieDownloader:
     """Adaptive multi-connection movie downloader with resume, integrity checks, and fast cancel."""
 
     DEFAULT_WORKERS = int(os.getenv("INFOJOY_DOWNLOAD_WORKERS", "8") or "8")
-    READ_CHUNK_SIZE = 128 * 1024           # 128 KB network read for fast cancel & low RAM
-    WRITE_BUFFER_SIZE = 1024 * 1024        # 1 MB buffered disk writes
+    READ_CHUNK_SIZE = 256 * 1024           # 256 KB network read for high throughput + fast cancel
+    WRITE_BUFFER_SIZE = 2 * 1024 * 1024    # 2 MB buffered disk writes
     MIN_MULTIPART_SIZE = 2 * 1024 * 1024   # 2 MB threshold for parallel ranges
-    SEGMENT_TARGET_SIZE = 4 * 1024 * 1024  # 4 MB segments to prevent slow tail stragglers
-    MAX_SEGMENTS = 128                     # Dynamic work-stealing queue cap
+    SEGMENT_TARGET_SIZE = 4 * 1024 * 1024  # Default target; scaled adaptively by file size
+    MAX_SEGMENTS = 192                     # Dynamic work-stealing queue cap
     PROGRESS_FLUSH_BYTES = 512 * 1024      # Batch lock updates every 512 KB
+    META_SAVE_INTERVAL = 0.75              # Throttle resume meta disk writes to avoid NTFS/fsync stalls
     STATUS_INTERVAL = 0.2                  # Smooth live progress updates
 
     def __init__(self, movie_data, max_workers=DEFAULT_WORKERS, owner_id=None, job_id=None):
@@ -133,8 +135,8 @@ class MovieDownloader:
     def _create_session():
         session = requests.Session()
         adapter = HTTPAdapter(
-            pool_connections=8,
-            pool_maxsize=8,
+            pool_connections=12,
+            pool_maxsize=12,
             max_retries=0,
         )
         session.mount("http://", adapter)
@@ -185,16 +187,36 @@ class MovieDownloader:
         with self._resp_lock:
             self._active_responses.discard(resp)
 
+    @staticmethod
+    def _force_close_response(resp):
+        """Force-shutdown the underlying socket so blocked recv() calls unblock immediately."""
+        try:
+            raw = getattr(resp, "raw", None)
+            conn = getattr(raw, "_connection", None)
+            sock = getattr(conn, "sock", None)
+            if sock is None:
+                fp = getattr(raw, "_fp", None)
+                fp_raw = getattr(getattr(fp, "fp", None), "raw", None)
+                sock = getattr(fp_raw, "_sock", None)
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        except Exception:
+            pass
+        try:
+            resp.close()
+        except Exception:
+            pass
+
     def cancel(self):
-        """Immediately signal cancellation and close any in-flight HTTP sockets."""
+        """Immediately signal cancellation and force-close any in-flight HTTP sockets."""
         self._cancel_event.set()
         with self._resp_lock:
             responses = list(self._active_responses)
         for resp in responses:
-            try:
-                resp.close()
-            except Exception:
-                pass
+            self._force_close_response(resp)
 
     @staticmethod
     def format_time(seconds):
@@ -412,30 +434,47 @@ class MovieDownloader:
                 return True
         return False
 
-    def _iter_response_chunks(self, resp, chunk_size, cancel_event):
+    def _iter_response_chunks(self, resp, chunk_size, abort_event, cancel_event=None):
         """Fast raw stream reading with immediate cancellation checks."""
+        def _stopped():
+            return (
+                abort_event.is_set()
+                or self._cancel_event.is_set()
+                or (cancel_event is not None and cancel_event.is_set())
+            )
+
         encoding = (resp.headers.get("Content-Encoding") or "").lower().strip()
         if not encoding or encoding == "identity":
             resp.raw.decode_content = False
-            while not (cancel_event.is_set() or self._cancel_event.is_set()):
+            while not _stopped():
                 chunk = resp.raw.read(chunk_size, decode_content=False)
                 if not chunk:
                     break
                 yield chunk
         else:
             for chunk in resp.iter_content(chunk_size=chunk_size):
-                if cancel_event.is_set() or self._cancel_event.is_set():
+                if _stopped():
                     break
                 if chunk:
                     yield chunk
 
     def _choose_worker_count(self, total_size):
-        """Select optimal stream count for file size without thrashing upstream."""
-        if total_size < 16 * 1024 * 1024:
+        """Select optimal stream count for file size (validated via throughput benchmarks)."""
+        if total_size < 4 * 1024 * 1024:
+            return min(self.max_workers, 2)
+        if total_size < 8 * 1024 * 1024:
             return min(self.max_workers, 4)
-        if total_size < 128 * 1024 * 1024:
-            return min(self.max_workers, 6)
-        return min(self.max_workers, 8)
+        if total_size < 64 * 1024 * 1024:
+            return min(self.max_workers, 8)
+        return min(self.max_workers, 12)
+
+    def _choose_segment_size(self, total_size):
+        """Choose segment size so medium files saturate workers and large files avoid overhead."""
+        if total_size < 32 * 1024 * 1024:
+            return 2 * 1024 * 1024
+        if total_size < 256 * 1024 * 1024:
+            return self.SEGMENT_TARGET_SIZE
+        return 8 * 1024 * 1024
 
     def _load_resume_meta(self, total_size, etag, last_modified):
         if not os.path.isfile(self.temp_filepath) or not os.path.isfile(self.meta_filepath):
@@ -488,13 +527,12 @@ class MovieDownloader:
     ):
         """Download using concurrent HTTP Range workers with dynamic work-stealing and resume."""
         desired_workers = self._choose_worker_count(total_size)
-        num_segments = max(
-            desired_workers,
-            min(
-                self.MAX_SEGMENTS,
-                (total_size + self.SEGMENT_TARGET_SIZE - 1) // self.SEGMENT_TARGET_SIZE,
-            ),
-        )
+        target_seg_size = self._choose_segment_size(total_size)
+        raw_segments = (total_size + target_seg_size - 1) // target_seg_size
+        # Avoid unbalanced 2nd wave where a couple of leftover segments leave most workers idle
+        if desired_workers < raw_segments <= int(desired_workers * 1.5):
+            raw_segments = desired_workers
+        num_segments = max(desired_workers, min(self.MAX_SEGMENTS, raw_segments))
         worker_count = min(desired_workers, num_segments)
 
         seg_size = total_size // num_segments
@@ -543,11 +581,22 @@ class MovieDownloader:
 
         bytes_lock = threading.Lock()
         meta_lock = threading.Lock()
-        shared = {"downloaded": resumed_bytes}
+        shared = {"downloaded": resumed_bytes, "last_meta_save": time.monotonic()}
         errors = []
         range_rejected = threading.Event()
         abort_event = threading.Event()
         cancel_check = lambda: self._is_cancelled(status_data, lock, cancel_event)
+
+        def _maybe_save_meta(force=False):
+            now_m = time.monotonic()
+            with meta_lock:
+                if not force and (now_m - shared["last_meta_save"]) < self.META_SAVE_INTERVAL:
+                    return
+                if cancel_event.is_set() or self._cancel_event.is_set():
+                    return
+                meta_state["completed"] = sorted(completed_indices)
+                self._save_resume_meta(meta_state)
+                shared["last_meta_save"] = now_m
 
         def worker():
             session = self._get_worker_session()
@@ -593,25 +642,28 @@ class MovieDownloader:
                                 )
                                 self._register_response(resp)
 
-                                if resp.status_code == 200 and cursor > 0:
+                                if resp.status_code == 200 and (cursor > 0 or seg_idx > 0):
                                     range_rejected.set()
                                     abort_event.set()
                                     return
 
                                 if resp.status_code in (429, 503):
                                     delay = self._retry_delay(attempts + 1, resp)
+                                    self._unregister_response(resp)
                                     resp.close()
+                                    resp = None
                                     attempts += 1
                                     if attempts >= 5:
-                                        raise requests.HTTPError(f"HTTP {resp.status_code} rate-limited")
-                                    time.sleep(delay)
+                                        raise requests.HTTPError("HTTP rate-limited after retries")
+                                    if abort_event.wait(delay) or cancel_event.is_set() or self._cancel_event.is_set():
+                                        return
                                     continue
 
                                 if resp.status_code not in (200, 206):
                                     resp.raise_for_status()
 
                                 fh.seek(cursor)
-                                for chunk in self._iter_response_chunks(resp, self.READ_CHUNK_SIZE, abort_event):
+                                for chunk in self._iter_response_chunks(resp, self.READ_CHUNK_SIZE, abort_event, cancel_event):
                                     if cancel_event.is_set() or self._cancel_event.is_set() or abort_event.is_set() or range_rejected.is_set():
                                         return
 
@@ -637,11 +689,9 @@ class MovieDownloader:
                                 flush_bytes()
 
                                 if cursor > seg_end:
-                                    fh.flush()
                                     with meta_lock:
                                         completed_indices.add(seg_idx)
-                                        meta_state["completed"] = sorted(completed_indices)
-                                        self._save_resume_meta(meta_state)
+                                    _maybe_save_meta(force=False)
                                 elif not cancel_event.is_set() and not self._cancel_event.is_set() and not abort_event.is_set() and not range_rejected.is_set():
                                     raise IOError("Incomplete segment stream")
 
@@ -655,7 +705,8 @@ class MovieDownloader:
                                     abort_event.set()
                                     return
                                 session = self._reset_worker_session()
-                                time.sleep(self._retry_delay(attempts))
+                                if abort_event.wait(self._retry_delay(attempts)) or cancel_event.is_set() or self._cancel_event.is_set():
+                                    return
                             finally:
                                 if resp is not None:
                                     self._unregister_response(resp)
@@ -703,30 +754,37 @@ class MovieDownloader:
                 with bytes_lock:
                     current_bytes = shared["downloaded"]
                 metrics = self._compute_metrics(current_bytes, total_size, start_time, samples)
-                self.update_status(
-                    status,
-                    status_data,
-                    lock,
-                    status="downloading",
-                    running=True,
-                    completed=False,
-                    cancelled=False,
-                    movie_name=self.movie_name,
-                    quality=self.quality,
-                    connections=worker_count,
-                    mode=mode_label,
-                    filename=self.filepath,
-                    file_basename=self.basename,
-                    error=None,
-                    message=f"Downloading {self.movie_name}...",
-                    **metrics,
-                )
+                with lock:
+                    if cancel_event.is_set() or self._cancel_event.is_set() or status_data.get("cancel_requested"):
+                        abort_event.set()
+                        self.cancel()
+                        break
+                    update_vals = dict(
+                        status="downloading",
+                        running=True,
+                        completed=False,
+                        cancelled=False,
+                        movie_name=self.movie_name,
+                        quality=self.quality,
+                        connections=worker_count,
+                        mode=mode_label,
+                        filename=self.filepath,
+                        file_basename=self.basename,
+                        error=None,
+                        message=f"Downloading {self.movie_name}...",
+                        **metrics,
+                    )
+                    status_data.update(update_vals)
+                    if status is not None and status is not status_data:
+                        status.update(update_vals)
                 last_update = now
 
-            time.sleep(0.05)
+            cancel_event.wait(0.03)
 
+        # Wait for worker threads cleanly with bounded timeout after cancel
+        join_timeout = 3.0 if (cancel_event.is_set() or self._cancel_event.is_set()) else None
         for t in threads:
-            t.join()
+            t.join(timeout=join_timeout)
 
         with lock:
             cancel_requested = bool(status_data.get("cancel_requested", False))
@@ -735,9 +793,15 @@ class MovieDownloader:
             raise _RangeNotSupportedError("Server ignored Range header")
 
         if errors and not cancel_requested and not self._cancel_event.is_set():
+            _maybe_save_meta(force=True)
             # Clear internal worker-stop signal so download() reports 'error', not 'cancelled'
             cancel_event.clear()
             raise errors[0]
+
+        if not cancel_requested and not self._cancel_event.is_set() and not cancel_event.is_set():
+            if len(completed_indices) != num_segments:
+                _maybe_save_meta(force=True)
+                raise IOError(f"Incomplete multipart download ({len(completed_indices)}/{num_segments} segments)")
 
         return shared["downloaded"]
 
@@ -832,7 +896,7 @@ class MovieDownloader:
                 )
 
                 with open(self.temp_filepath, file_mode, buffering=self.WRITE_BUFFER_SIZE) as file:
-                    for chunk in self._iter_response_chunks(resp, self.READ_CHUNK_SIZE, cancel_event):
+                    for chunk in self._iter_response_chunks(resp, self.READ_CHUNK_SIZE, self._cancel_event, cancel_event):
                         if self._is_cancelled(status_data, lock, cancel_event):
                             self.cancel()
                             return downloaded, total_size
@@ -843,24 +907,28 @@ class MovieDownloader:
                         now = time.time()
                         if now - last_update >= self.STATUS_INTERVAL:
                             metrics = self._compute_metrics(downloaded, total_size, start_time, samples)
-                            self.update_status(
-                                status,
-                                status_data,
-                                lock,
-                                status="downloading",
-                                running=True,
-                                completed=False,
-                                cancelled=False,
-                                movie_name=self.movie_name,
-                                quality=self.quality,
-                                connections=1,
-                                mode=mode_label,
-                                filename=self.filepath,
-                                file_basename=self.basename,
-                                error=None,
-                                message=f"Downloading {self.movie_name}...",
-                                **metrics,
-                            )
+                            with lock:
+                                if cancel_event.is_set() or self._cancel_event.is_set() or status_data.get("cancel_requested"):
+                                    self.cancel()
+                                    return downloaded, total_size
+                                update_vals = dict(
+                                    status="downloading",
+                                    running=True,
+                                    completed=False,
+                                    cancelled=False,
+                                    movie_name=self.movie_name,
+                                    quality=self.quality,
+                                    connections=1,
+                                    mode=mode_label,
+                                    filename=self.filepath,
+                                    file_basename=self.basename,
+                                    error=None,
+                                    message=f"Downloading {self.movie_name}...",
+                                    **metrics,
+                                )
+                                status_data.update(update_vals)
+                                if status is not None and status is not status_data:
+                                    status.update(update_vals)
                             last_update = now
 
                 if total_size > 0 and downloaded < total_size and not cancel_check():
@@ -877,7 +945,8 @@ class MovieDownloader:
                 file_mode = "ab" if (downloaded > 0 and supports_ranges) else "wb"
                 if file_mode == "wb":
                     downloaded = 0
-                time.sleep(self._retry_delay(attempts))
+                if cancel_event.wait(self._retry_delay(attempts)) or cancel_check():
+                    return downloaded, total_size
             finally:
                 if resp is not None:
                     self._unregister_response(resp)
@@ -887,14 +956,21 @@ class MovieDownloader:
                         pass
 
     def _cleanup_part_file(self, remove_meta=True):
-        for path in (self.temp_filepath, self.meta_filepath if remove_meta else None):
+        paths = [self.temp_filepath]
+        if remove_meta:
+            paths.append(self.meta_filepath)
+            paths.append(f"{self.meta_filepath}.tmp")
+        for path in paths:
             if not path:
                 continue
-            try:
-                if os.path.exists(path):
-                    os.remove(path)
-            except OSError:
-                pass
+            for attempt in range(3):
+                try:
+                    if os.path.exists(path):
+                        os.remove(path)
+                    break
+                except OSError:
+                    if attempt < 2:
+                        time.sleep(0.05)
 
     def _finalize_file(self):
         """Atomically move completed .part file to final destination without overwriting concurrent files."""
@@ -1105,34 +1181,53 @@ class MovieDownloader:
                     f"Incomplete download: received {actual_size} of {total_size} bytes."
                 )
 
+            # Atomic cancel-vs-finalize check: once finalizing starts under lock, cancel cannot delete a completed file
+            with lock:
+                if self._cancel_event.is_set() or cancel_event.is_set() or status_data.get("cancel_requested", False):
+                    self._cancel_event.set()
+                    cancel_event.set()
+                    cancelled_before_finalize = True
+                else:
+                    cancelled_before_finalize = False
+                    status_data["status"] = "finalizing"
+                    status_data["message"] = "Finalizing file..."
+                    if status is not None and status is not status_data:
+                        status["status"] = "finalizing"
+                        status["message"] = "Finalizing file..."
+
+            if cancelled_before_finalize:
+                _mark_cancelled()
+                return
+
             self._finalize_file()
 
             duration = max(time.time() - start_time, 0.001)
             final_mb = actual_size / (1024 * 1024)
             average_speed = actual_size / duration / (1024 * 1024)
 
-            self.update_status(
-                status,
-                status_data,
-                lock,
-                status="completed",
-                running=False,
-                completed=True,
-                cancelled=False,
-                cancel_requested=False,
-                error=None,
-                movie_name=self.movie_name,
-                quality=self.quality,
-                percentage=100,
-                downloaded=round(final_mb, 2),
-                total=round(total_mb or final_mb, 2),
-                speed=round(average_speed, 2),
-                eta="00:00",
-                elapsed=self.format_time(duration),
-                filename=self.filepath,
-                file_basename=self.basename,
-                message=f"{self.movie_name} download completed",
-            )
+            with lock:
+                done_vals = dict(
+                    status="completed",
+                    running=False,
+                    completed=True,
+                    cancelled=False,
+                    cancel_requested=False,
+                    error=None,
+                    movie_name=self.movie_name,
+                    quality=self.quality,
+                    percentage=100,
+                    downloaded=round(final_mb, 2),
+                    total=round(total_mb or final_mb, 2),
+                    speed=round(average_speed, 2),
+                    eta="00:00",
+                    elapsed=self.format_time(duration),
+                    filename=self.filepath,
+                    file_basename=self.basename,
+                    message=f"{self.movie_name} download completed",
+                )
+                status_data.update(done_vals)
+                if status is not None and status is not status_data:
+                    status.update(done_vals)
             logger.info("Download finished: %s (%.2f MB at %.2f MB/s)", self.basename, final_mb, average_speed)
 
         except _DownloadCancelledError:
