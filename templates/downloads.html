@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#08090d">
+    <meta name="theme-color" content="#0D0D0D">
     <title>INFOJOY — Download Dashboard</title>
     <meta name="description" content="Manage your INFOJOY movie downloads, active transfers, and completed library.">
     <meta name="robots" content="noindex, nofollow">
@@ -12,12 +12,12 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900;1,62..125,100..900&family=IBM+Plex+Mono:wght@400;500&family=Source+Sans+3:ital,wght@0,300..700;1,300..700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=63">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/downloads.css') }}?v=63">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=63">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=64">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/downloads.css') }}?v=64">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=64">
 </head>
 
 <body>
@@ -131,8 +131,8 @@
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
     {% include "_download_dock.html" %}
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=63" defer></script>
-    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=63" defer></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=64" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=64" defer></script>
     <script>
         const INITIAL_JOBS = {{ jobs | tojson }};
         const INITIAL_FILES = {{ files | tojson }};
@@ -186,7 +186,8 @@
                 starting: "Processing",
                 connecting: "Processing",
                 downloading: "Downloading",
-                cancelling: "Processing",
+                cancelling: "Cancelling",
+                finalizing: "Processing",
                 completed: "Completed",
                 error: "Failed",
                 failed: "Failed",
@@ -258,20 +259,21 @@
                         <strong class="job-percent">${pct.toFixed(2)}%</strong>
                     </div>
                     <div class="progress-track">
-                        <div class="progress-bar ${job.running ? "is-active" : ""}" style="width: ${pct}%;"></div>
+                        <div class="progress-bar ${job.running ? "is-active" : (job.completed ? "is-completed" : (cat === "cancelled" ? "is-cancelled" : (cat === "failed" ? "is-failed" : "")))}" style="width: ${cat === "cancelled" ? 0 : pct}%;"></div>
                     </div>
                     ${job.error ? `<div class="job-error-msg" role="alert">${escapeHtml(job.error)}</div>` : ""}
                     <div class="job-footer">
                         <div class="transfer-meta">
-                            <span>${(Number(job.speed) || 0).toFixed(2)} MB/s</span>
-                            <span>${dlStr}</span>
-                            <span>ETA: ${escapeHtml(job.eta || "00:00")}</span>
+                            <span>${(job.running ? (Number(job.speed) || 0) : 0).toFixed(2)} MB/s</span>
+                            <span>${cat === "cancelled" ? "0.00 MB" : dlStr}</span>
+                            <span>ETA: ${job.running ? escapeHtml(job.eta || "00:00") : "00:00"}</span>
                             ${startedText ? `<span>Started: ${escapeHtml(startedText)}</span>` : ""}
                             ${completedText ? `<span>Finished: ${escapeHtml(completedText)}</span>` : ""}
                         </div>
                         <div class="job-actions">
-                            ${job.running ? `<button type="button" class="job-btn cancel" onclick="cancelJob('${escapeHtml(job.job_id)}', this)">Cancel</button>` : ""}
-                            ${!job.running && job.can_retry ? `<button type="button" class="job-btn retry" onclick="retryJob('${escapeHtml(job.job_id)}', this)">Retry</button>` : ""}
+                            ${job.running && st !== "cancelling" && st !== "finalizing" ? `<button type="button" class="job-btn cancel" data-job-action="cancel" data-job-id="${escapeHtml(job.job_id)}">Cancel</button>` : ""}
+                            ${st === "cancelling" ? `<button type="button" class="job-btn cancel" disabled>Cancelling…</button>` : ""}
+                            ${!job.running && job.can_retry ? `<button type="button" class="job-btn retry" data-job-action="retry" data-job-id="${escapeHtml(job.job_id)}">Retry</button>` : ""}
                             ${job.completed && job.file_available && job.file_basename ? `<a href="/download_file/${encodeURIComponent(job.file_basename)}" class="job-btn save">Download</a>` : ""}
                             ${job.details_url ? `<a href="${escapeHtml(job.details_url)}" class="job-btn">Details</a>` : ""}
                         </div>
@@ -304,7 +306,7 @@
                             </svg>
                             <span>Download</span>
                         </a>
-                        <button type="button" class="action-delete" onclick="deleteFile('${escapeHtml(file.name)}', this)">
+                        <button type="button" class="action-delete" data-file-action="delete" data-filename="${escapeHtml(file.name)}">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <polyline points="3 6 5 6 21 6"></polyline>
                                 <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
@@ -399,6 +401,10 @@
                 }
                 toast("Cancellation requested");
                 await pollJobs(true);
+                if (allJobs.some(j => j.job_id === jobId && j.running)) {
+                    clearTimeout(pollTimer);
+                    pollTimer = setTimeout(() => pollJobs(true), 350);
+                }
             } catch (err) {
                 if (btn) {
                     btn.disabled = false;
@@ -454,7 +460,8 @@
 
                 const anyRunning = allJobs.some(j => j.running);
                 if (anyRunning) {
-                    const delay = document.hidden ? 3000 : 1200;
+                    const anyCancelling = allJobs.some(j => String(j.status || "").toLowerCase() === "cancelling");
+                    const delay = anyCancelling ? 400 : (document.hidden ? 4500 : 1500);
                     pollTimer = setTimeout(() => pollJobs(false), delay);
                 }
             } catch (err) {
@@ -493,9 +500,26 @@
             }
         });
 
+        document.getElementById("jobsGrid")?.addEventListener("click", function (event) {
+            const btn = event.target.closest("[data-job-action]");
+            if (!btn) return;
+            const jobId = btn.dataset.jobId || "";
+            if (!jobId) return;
+            if (btn.dataset.jobAction === "cancel") cancelJob(jobId, btn);
+            else if (btn.dataset.jobAction === "retry") retryJob(jobId, btn);
+        });
+
+        document.getElementById("filesList")?.addEventListener("click", function (event) {
+            const btn = event.target.closest("[data-file-action='delete']");
+            if (!btn) return;
+            const filename = btn.dataset.filename || "";
+            if (!filename) return;
+            deleteFile(filename, btn);
+        });
+
         renderAll();
         if (allJobs.some(j => j.running)) {
-            pollTimer = setTimeout(() => pollJobs(false), 1200);
+            pollTimer = setTimeout(() => pollJobs(false), 1500);
         }
     </script>
 </body>

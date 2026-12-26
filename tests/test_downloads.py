@@ -100,6 +100,48 @@ class _MockMediaHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
             return
+        if self.path == "/retry_503":
+            self.send_response(503)
+            self.send_header("Retry-After", "5")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/slow_range":
+            rh = self.headers.get("Range")
+            total = len(_PAYLOAD)
+            if rh and rh.startswith("bytes="):
+                spec = rh.split("=", 1)[1].split(",")[0].strip()
+                s, e = spec.split("-", 1)
+                start = int(s) if s else 0
+                end = min(int(e) if e else total - 1, total - 1)
+                chunk = _PAYLOAD[start : end + 1]
+                self.send_response(206)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                pos = 0
+                try:
+                    while pos < len(chunk):
+                        self.wfile.write(chunk[pos : pos + 32768])
+                        self.wfile.flush()
+                        pos += 32768
+                        time.sleep(0.04)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    return
+                return
+        if self.path == "/ignore_range":
+            # Lies about Range on HEAD, then returns 200 OK on Range GETs
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(len(_PAYLOAD)))
+            self.end_headers()
+            try:
+                self.wfile.write(_PAYLOAD)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            return
         self._send_bytes(_PAYLOAD, self.headers.get("Range"))
 
 
@@ -264,6 +306,118 @@ class TestDownloader(unittest.TestCase):
 
     def test_parallel_20_jobs(self):
         self._run_parallel_jobs(20)
+
+    def test_multipart_cancellation_cleans_temp_and_meta_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            url = f"http://127.0.0.1:{self.port}/slow_range"
+            status = {"status": "idle", "running": False, "completed": False, "cancelled": False, "cancel_requested": False}
+            lock = threading.Lock()
+            cancel_event = threading.Event()
+            done = threading.Event()
+            holder = {}
+
+            def _worker():
+                with (
+                    patch.dict(os.environ, {"INFOJOY_DOWNLOAD_DIR": tmp}),
+                    patch.object(dl_mod, "assert_safe_url", side_effect=lambda u, **kw: u),
+                    patch.object(dl_mod, "safe_session_request", side_effect=_direct_session_request),
+                ):
+                    dl = MovieDownloader(_make_movie_data("MultiCancel", "1080p", url), max_workers=4, owner_id="mc-u1")
+                    holder["dl"] = dl
+                    dl.download(status, lock, cancel_event=cancel_event)
+                done.set()
+
+            t = threading.Thread(target=_worker, daemon=True)
+            t.start()
+            for _ in range(50):
+                with lock:
+                    if status.get("status") == "downloading":
+                        break
+                time.sleep(0.02)
+            cancel_event.set()
+            with lock:
+                status["cancel_requested"] = True
+            if "dl" in holder:
+                holder["dl"].cancel()
+            self.assertTrue(done.wait(timeout=5.0))
+            self.assertEqual(status["status"], "cancelled")
+            self.assertFalse(status["completed"])
+            self.assertEqual(status["percentage"], 0)
+            self.assertEqual(status["speed"], 0)
+            leftovers = [f for f in os.listdir(tmp) if f.endswith((".part", ".meta.json", ".tmp"))]
+            self.assertEqual(leftovers, [])
+            mp4s = [f for f in os.listdir(tmp) if f.endswith(".mp4")]
+            self.assertEqual(mp4s, [])
+
+    def test_cancel_during_retry_backoff_is_fast(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            url = f"http://127.0.0.1:{self.port}/retry_503"
+            status = {"status": "idle", "running": False, "completed": False, "cancelled": False, "cancel_requested": False}
+            lock = threading.Lock()
+            cancel_event = threading.Event()
+            done = threading.Event()
+
+            def _worker():
+                with (
+                    patch.dict(os.environ, {"INFOJOY_DOWNLOAD_DIR": tmp}),
+                    patch.object(dl_mod, "assert_safe_url", side_effect=lambda u, **kw: u),
+                    patch.object(dl_mod, "safe_session_request", side_effect=_direct_session_request),
+                ):
+                    dl = MovieDownloader(_make_movie_data("RetryCancel", "720p", url), max_workers=2, owner_id="rc-u1")
+                    try:
+                        dl.download(status, lock, cancel_event=cancel_event)
+                    except Exception:
+                        pass
+                done.set()
+
+            t = threading.Thread(target=_worker, daemon=True)
+            t.start()
+            time.sleep(0.15)
+            t0 = time.perf_counter()
+            cancel_event.set()
+            with lock:
+                status["cancel_requested"] = True
+            self.assertTrue(done.wait(timeout=2.0))
+            self.assertLess(time.perf_counter() - t0, 1.5)
+            self.assertEqual(status["status"], "cancelled")
+
+    def test_cancel_does_not_delete_completed_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dl_a, status_a = self._run_dl(tmp, "Keep Completed", "1080p", "/video.mp4", owner="owner-a")
+            self.assertEqual(status_a["status"], "completed")
+            self.assertTrue(os.path.isfile(dl_a.filepath))
+
+            url = f"http://127.0.0.1:{self.port}/slow_range"
+            status_b = {"status": "idle", "running": False, "completed": False, "cancelled": False, "cancel_requested": False}
+            lock_b = threading.Lock()
+            ev_b = threading.Event()
+            done_b = threading.Event()
+            holder = {}
+
+            def _worker_b():
+                with (
+                    patch.dict(os.environ, {"INFOJOY_DOWNLOAD_DIR": tmp}),
+                    patch.object(dl_mod, "assert_safe_url", side_effect=lambda u, **kw: u),
+                    patch.object(dl_mod, "safe_session_request", side_effect=_direct_session_request),
+                ):
+                    dl_b = MovieDownloader(_make_movie_data("Keep Completed", "1080p", url), max_workers=2, owner_id="owner-b")
+                    holder["dl"] = dl_b
+                    dl_b.download(status_b, lock_b, cancel_event=ev_b)
+                done_b.set()
+
+            t = threading.Thread(target=_worker_b, daemon=True)
+            t.start()
+            time.sleep(0.15)
+            ev_b.set()
+            with lock_b:
+                status_b["cancel_requested"] = True
+            if "dl" in holder:
+                holder["dl"].cancel()
+            self.assertTrue(done_b.wait(timeout=5.0))
+            self.assertEqual(status_b["status"], "cancelled")
+            # Owner A's completed file MUST remain intact with exact size
+            self.assertTrue(os.path.isfile(dl_a.filepath))
+            self.assertEqual(os.path.getsize(dl_a.filepath), len(_PAYLOAD))
 
 
 if __name__ == "__main__":

@@ -523,24 +523,37 @@ class request_generator:
         try:
             if not self.poster and not self.bg_poster:
                 def fetch_tmdb():
+                    tmdb_poster = None
+                    tmdb_bg = None
+                    tmdb_info = {}
                     try:
                         search_title = self.details.get("Movie") or self.movie_name
                         release_year = getattr(self.dow_pc, "year", None) if self.dow_pc else None
                         process_bg = ExtractBG(search_title, release_year)
                         if process_bg.stage_one():
-                            self._apply_tmdb_results(process_bg)
+                            tmdb_poster = process_bg.get_poster()
+                            tmdb_bg = process_bg.get_background()
+                            tmdb_info = process_bg.get_info() or {}
                     except Exception as e:
                         logger.debug("TMDB fallback error: %s", e)
-
-                    if not self.poster and self.fallback_poster:
-                        self.poster = self.fallback_poster
-                    if not self.bg_poster and self.poster:
-                        self.bg_poster = self.poster
+                    return tmdb_poster, tmdb_bg, tmdb_info
 
                 tmdb_future = _SHARED_EXECUTOR.submit(fetch_tmdb)
                 stage3_future = _SHARED_EXECUTOR.submit(self.stage3, self.link2)
                 result = stage3_future.result()
-                tmdb_future.result()
+                tmdb_poster, tmdb_bg, tmdb_info = tmdb_future.result()
+
+                if tmdb_poster:
+                    self.poster = tmdb_poster
+                if tmdb_bg:
+                    self.bg_poster = tmdb_bg
+                for k, v in tmdb_info.items():
+                    if v and not self.details.get(k):
+                        self.details[k] = v
+                if not self.poster and self.fallback_poster:
+                    self.poster = self.fallback_poster
+                if not self.bg_poster and self.poster:
+                    self.bg_poster = self.poster
             else:
                 result = self.stage3(self.link2)
 
