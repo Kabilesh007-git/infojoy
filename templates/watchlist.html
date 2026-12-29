@@ -1,0 +1,72 @@
+{% from "_media_card.html" import render_media_card %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    {% set page_title = "INFOJOY — My Watchlist" %}
+    {% set page_description = "Titles you saved to watch later on INFOJOY." %}
+    {% set canonical_path = "/watchlist" %}
+    {% set robots = "noindex, nofollow" %}
+    {% include "_head.html" %}
+</head>
+<body>
+    <div class="ambient ambient-purple" aria-hidden="true"></div>
+    <div class="ambient ambient-cyan" aria-hidden="true"></div>
+    {% set active_page = 'watchlist' %}
+    {% include "_header.html" %}
+
+    <main class="discover-shell">
+        <section class="discover-hero">
+            <span class="section-label">Saved for later</span>
+            <h1>My Watchlist</h1>
+            <p class="page-subheading">
+                {% if user %}Titles saved to your INFOJOY account, synced across devices.
+                {% else %}Sign in to sync your watchlist across devices. Titles saved on this device still appear in the watchlist drawer.{% endif %}
+            </p>
+        </section>
+
+        {% if not user %}
+        <div class="empty-state-box">
+            <h2>Sign in to see your watchlist</h2>
+            <p>Your account watchlist is private to you. Sign in, or create a free account, to view and manage it here.</p>
+            <div class="empty-state-actions">
+                <button type="button" class="primary-button" data-open-profile>Sign in / Register</button>
+                <a href="/discover" class="secondary-button">Browse titles</a>
+            </div>
+        </div>
+        {% elif items %}
+        <p class="result-count" role="status"><strong>{{ items | length }}</strong> saved {{ 'title' if items | length == 1 else 'titles' }}</p>
+        <div class="discover-grid">
+            {% for item in items %}
+                {{ render_media_card(item) }}
+            {% endfor %}
+        </div>
+        <p class="page-note">Use the bookmark button on any card to remove it from your watchlist.</p>
+        {% else %}
+        <div class="empty-state-box">
+            <h2>Your watchlist is empty</h2>
+            <p>Tap the bookmark on any movie or series card and it will wait for you here.</p>
+            <div class="empty-state-actions">
+                <a href="/movies" class="primary-button">Browse movies</a>
+                <a href="/series" class="secondary-button">Browse series</a>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if recommended %}
+        <h2 class="section-heading">Recommended for you</h2>
+        <div class="discover-grid">
+            {% for item in recommended %}
+                {{ render_media_card(item) }}
+            {% endfor %}
+        </div>
+        {% endif %}
+    </main>
+
+    {% include "_footer.html" %}
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    {% include "_download_dock.html" %}
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=76" defer></script>
+    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=76" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=76" defer></script>
+</body>
+</html>

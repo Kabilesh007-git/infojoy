@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -8,6 +9,8 @@ from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
+
+from security import validate_safe_url
 from requests.adapters import HTTPAdapter
 
 from dow_process import down
@@ -15,11 +18,17 @@ from extract import ExtractBG
 
 logger = logging.getLogger("infojoy.processor")
 
+# Stage 4 URLs look like https://view.kollyview.xyz/open/file/104773.
+# Only the numeric id is used. The download.moviespage.xyz/download/file/{id}
+# hop is skipped. Stage 5 is movies.downloadpage.xyz/download/page/{id}.
+_FILE_ID_RE = re.compile(r"/file/(\d+)(?:[/?#]|$)")
+_STAGE5_PAGE_TEMPLATE = "https://movies.downloadpage.xyz/download/page/{file_id}"
+
 # Use lxml when available (5-10x faster than stdlib html.parser)
 try:
-    import lxml  # noqa: F401
+    from lxml import etree as _lxml_etree  # noqa: F401
     _BS_PARSER = "lxml"
-except ImportError:
+except Exception:
     _BS_PARSER = "html.parser"
 
 _REQUEST_TIMEOUT = (5, 10)
@@ -207,7 +216,7 @@ class request_generator:
         self.movie_name = str(movie_name).strip()
         self.quality = str(movie_quality).strip()
 
-        self.base_url = "https://moviesda37.com/"
+        self.base_url = "https://moviesda38.com/"
 
         self.link1 = None
         self.link2 = None
@@ -228,6 +237,7 @@ class request_generator:
 
         # Always initialize so stateless Vercel stage restoration never raises TypeError
         self.start_time = time.time()
+        self.last_error = None
 
     @property
     def session(self):
@@ -599,15 +609,25 @@ class request_generator:
                 key, value = text.split(":", 1)
                 self.details[key.strip()] = value.strip()
 
+        stage5_url = self._stage5_page_from_reference(self.link3)
+        if stage5_url:
+            self.link4 = stage5_url
+            return self.stage5(stage5_url)
+
         if self.link3.startswith("http"):
-            self.link3 = (
-                self.link3
-                .replace("/download.moviespage.xyz/", "/movies.downloadpage.xyz/")
-                .replace("/file/", "/page/")
-            )
             return self.stage5(self.link3)
 
         return self.stage4(self.link3)
+
+    def _stage5_page_from_reference(self, href: str) -> str | None:
+        """Build the stage-5 page URL from a /file/{id} reference. Returns None otherwise."""
+        if not href:
+            return None
+        absolute = href if href.startswith("http") else urljoin(self.base_url, href)
+        match = _FILE_ID_RE.search(absolute)
+        if not match:
+            return None
+        return _STAGE5_PAGE_TEMPLATE.format(file_id=match.group(1))
 
     # --------------------------------------------------
     # STAGE 4
@@ -618,6 +638,11 @@ class request_generator:
             return False
 
         url = link3 if link3.startswith("http") else self.base_url + link3.lstrip("/")
+
+        direct_page = self._stage5_page_from_reference(url)
+        if direct_page:
+            self.link4 = direct_page
+            return self.stage5(self.link4)
 
         try:
             content = self._fetch_html(url)
@@ -641,13 +666,61 @@ class request_generator:
         if not dlink:
             return False
 
-        self.link4 = (
-            dlink.get("href")
-            .replace("/download.moviespage.xyz/", "/movies.downloadpage.xyz/")
-            .replace("/file/", "/page/")
-        )
+        href = dlink.get("href") or ""
+        self.link4 = self._stage5_page_from_reference(href) or href
 
         return self.stage5(self.link4)
+
+    def _record_stage_error(
+        self,
+        stage: int,
+        url: str,
+        exc: Exception | None = None,
+        *,
+        code: str | None = None,
+        message: str | None = None,
+        origin: str | None = None,
+    ) -> dict:
+        """Classify and record a structured error without altering the target URL."""
+        status_code = None
+        resolved_origin = origin or "application"
+        resolved_code = code or f"STAGE_{stage}_FAILED"
+        resolved_msg = message or (str(exc) if exc else f"Stage {stage} failed.")
+
+        if isinstance(exc, requests.HTTPError) and exc.response is not None:
+            status_code = exc.response.status_code
+            resolved_origin = "upstream"
+            if status_code == 410:
+                resolved_code = "RESOURCE_EXPIRED"
+                resolved_msg = f"Upstream resource expired (HTTP 410) for {url}"
+            elif status_code == 404:
+                resolved_code = "UPSTREAM_PAGE_NOT_FOUND"
+                resolved_msg = f"Upstream page not found (HTTP 404) for {url}"
+            elif status_code in (401, 403):
+                resolved_code = "RESOURCE_UNAVAILABLE"
+                resolved_msg = f"Upstream access denied (HTTP {status_code}) for {url}"
+            else:
+                resolved_code = "RESOURCE_UNAVAILABLE"
+                resolved_msg = f"Upstream HTTP {status_code} for {url}"
+        elif isinstance(exc, requests.Timeout):
+            resolved_origin = "network"
+            resolved_code = "NETWORK_TIMEOUT"
+            resolved_msg = f"Stage {stage} request timed out for {url}"
+        elif isinstance(exc, requests.RequestException):
+            resolved_origin = "network"
+            resolved_code = "RESOURCE_UNAVAILABLE"
+            resolved_msg = f"Stage {stage} network error for {url}: {exc}"
+
+        err_info = {
+            "stage": stage,
+            "error_code": resolved_code,
+            "origin": resolved_origin,
+            "status_code": status_code,
+            "url": url,
+            "message": resolved_msg,
+        }
+        self.last_error = err_info
+        return err_info
 
     # --------------------------------------------------
     # STAGE 5
@@ -655,21 +728,76 @@ class request_generator:
 
     def stage5(self, link4):
         if not link4:
+            self._record_stage_error(5, "", code="MISSING_STAGE_URL", message="Stage 5 URL is empty.", origin="application")
+            return False
+
+        safe_ok, safe_reason = validate_safe_url(link4, resolve_dns=False)
+        if not safe_ok:
+            info = self._record_stage_error(
+                5,
+                link4,
+                code="SSRF_BLOCKED",
+                message=f"Stage 5 URL blocked by security policy: {safe_reason}",
+                origin="security",
+            )
+            logger.warning("Stage 5 blocked [%s] (%s): %s", info["error_code"], info["origin"], info["message"])
             return False
 
         try:
             content = self._fetch_html(link4)
         except requests.RequestException as e:
-            logger.warning("Stage 5 request failed: %s", e)
+            info = self._record_stage_error(5, link4, e)
+            logger.warning(
+                "Stage 5 request failed [%s] (origin=%s, status=%s): %s",
+                info["error_code"],
+                info["origin"],
+                info["status_code"],
+                e,
+            )
+            return False
+
+        lowered = content.decode("utf-8", errors="ignore").lower() if isinstance(content, bytes) else str(content).lower()
+        if any(kw in lowered for kw in ("link expired", "resource expired", "page expired", "file has been removed")):
+            info = self._record_stage_error(
+                5,
+                link4,
+                code="RESOURCE_EXPIRED",
+                message=f"Upstream page indicates resource expired for {link4}",
+                origin="upstream",
+            )
+            logger.warning("Stage 5 expired resource [%s]: %s", info["error_code"], link4)
             return False
 
         soup = _make_soup(content)
 
         d_link2 = soup.select_one("div.dlink a[href]") or soup.select_one("div.download a[href]")
         if not d_link2:
+            info = self._record_stage_error(
+                5,
+                link4,
+                code="MISSING_STAGE_ELEMENT",
+                message=f"Stage 5 download link selector not found in HTML from {link4}",
+                origin="application",
+            )
+            logger.warning("Stage 5 parse failed [%s]: %s", info["error_code"], info["message"])
             return False
 
-        self.f_link = d_link2.get("href")
+        raw_href = d_link2.get("href")
+        if raw_href:
+            href_ok, href_reason = validate_safe_url(raw_href, resolve_dns=False)
+            if not href_ok:
+                info = self._record_stage_error(
+                    5,
+                    raw_href,
+                    code="REDIRECT_REJECTED",
+                    message=f"Stage 5 extracted destination blocked: {href_reason}",
+                    origin="security",
+                )
+                logger.warning("Stage 5 destination blocked [%s]: %s", info["error_code"], info["message"])
+                return False
+
+        self.f_link = raw_href
+        self.last_error = None
         return bool(self.f_link)
 
 

@@ -1,0 +1,154 @@
+{% from "_media_card.html" import render_media_card %}
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#070910">
+    <title>INFOJOY — Search &amp; Discover Movies &amp; Series</title>
+    <meta name="description" content="Search and filter Hollywood movies and web series by title, actor, genre, year, and rating on INFOJOY.">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="{{ site_url }}/discover">
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+
+    <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=76">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=76">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=76">
+</head>
+
+<body>
+    <div class="ambient ambient-purple" aria-hidden="true"></div>
+    <div class="ambient ambient-cyan" aria-hidden="true"></div>
+
+    {% set active_page = 'movies' if media_type == 'movie' else ('series' if media_type == 'series' else 'discover') %}
+    {% include "_header.html" %}
+
+    <main class="discover-shell">
+        <section class="discover-hero">
+            <span class="section-label">Search &amp; Discovery</span>
+            <h1>Explore <span class="gradient-text">Movies &amp; Web Series</span></h1>
+            <p style="color:var(--text-secondary); font-size:14px; max-width:640px;">
+                Search by title, actor, director, genre, or release year — or resolve any title directly through INFOJOY's multi-stream engine.
+            </p>
+
+            <form action="/discover" method="GET" id="discoverForm" style="margin-top:20px;">
+                <div class="search-box">
+                    <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="11" cy="11" r="7"></circle>
+                        <path d="m20 20-4-4"></path>
+                    </svg>
+                    <input type="search" name="q" id="discoverQuery" value="{{ query }}" placeholder="Search title, actor (e.g., Nolan, Zendaya), or genre..." autocomplete="off">
+                    <button type="button" id="clearDiscoverBtn" style="background:none; border:none; color:var(--text-muted); padding:0 8px; font-size:12px;" {% if not query %}hidden{% endif %}>Clear</button>
+                    <button type="submit" aria-label="Filter results">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+                        </svg>
+                        <span>Filter</span>
+                    </button>
+                </div>
+
+                <div class="discover-filters">
+                    <select name="type" id="filterType" class="filter-select" aria-label="Media type">
+                        <option value="all" {% if media_type == 'all' %}selected{% endif %}>All Formats</option>
+                        <option value="movie" {% if media_type == 'movie' %}selected{% endif %}>Movies Only</option>
+                        <option value="series" {% if media_type == 'series' %}selected{% endif %}>Web Series Only</option>
+                    </select>
+
+                    <select name="genre" id="filterGenre" class="filter-select" aria-label="Genre">
+                        <option value="all" {% if genre == 'all' %}selected{% endif %}>All Genres</option>
+                        {% for g in ['action', 'sci-fi', 'thriller', 'drama', 'adventure', 'mystery', 'crime', 'animation'] %}
+                        <option value="{{ g }}" {% if genre == g %}selected{% endif %}>{{ g | title }}</option>
+                        {% endfor %}
+                    </select>
+
+                    <select name="year" id="filterYear" class="filter-select" aria-label="Release Year">
+                        <option value="all" {% if year == 'all' %}selected{% endif %}>Any Era</option>
+                        <option value="2020s" {% if year == '2020s' %}selected{% endif %}>2020s</option>
+                        <option value="2010s" {% if year == '2010s' %}selected{% endif %}>2010s</option>
+                        <option value="classic" {% if year == 'classic' %}selected{% endif %}>Classics (Pre-2010)</option>
+                    </select>
+
+                    <select name="sort" id="filterSort" class="filter-select" aria-label="Sort by">
+                        <option value="popular" {% if sort == 'popular' %}selected{% endif %}>Most Popular</option>
+                        <option value="rating" {% if sort == 'rating' %}selected{% endif %}>Highest Rated</option>
+                        <option value="newest" {% if sort == 'newest' %}selected{% endif %}>Newest First</option>
+                        <option value="title" {% if sort == 'title' %}selected{% endif %}>A – Z</option>
+                    </select>
+                </div>
+            </form>
+
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:16px;">
+                <span style="font-size:12px; color:var(--text-muted);">Trending:</span>
+                {% for term in ['Dune', 'Interstellar', 'Oppenheimer', 'Stranger Things', 'Breaking Bad', 'Severance'] %}
+                <a href="/discover?q={{ term | urlencode }}" class="recent-chip">{{ term }}</a>
+                {% endfor %}
+            </div>
+        </section>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px; flex-wrap:wrap; gap:12px;">
+            <p id="discoverCount" style="font-size:14px; color:var(--text-secondary);">
+                Showing <strong style="color:#fff;">{{ items | length }}</strong> results
+            </p>
+            {% if query %}
+            <form action="/downdload" method="POST">
+                <input type="hidden" name="movie" value="{{ query }}">
+                <button type="submit" class="secondary-button">Search "{{ query }}" in Edition Engine</button>
+            </form>
+            {% endif %}
+        </div>
+
+        {% if items %}
+        <div class="discover-grid" id="discoverGrid">
+            {% for item in items %}
+                {{ render_media_card(item) }}
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="empty-state-box">
+            <h2 style="font-size:20px; margin-bottom:8px;">No matching titles in catalog</h2>
+            <p style="color:var(--text-secondary); margin-bottom:18px;">
+                Try adjusting your filters or search "{{ query }}" directly in the live edition resolver.
+            </p>
+            <div style="display:flex; justify-content:center; gap:12px; flex-wrap:wrap;">
+                <a href="/discover" class="secondary-button">Reset Filters</a>
+                {% if query %}
+                <form action="/downdload" method="POST">
+                    <input type="hidden" name="movie" value="{{ query }}">
+                    <button type="submit" class="primary-button">Resolve "{{ query }}" Live</button>
+                </form>
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
+    </main>
+
+    {% include "_footer.html" %}
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    {% include "_download_dock.html" %}
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=76" defer></script>
+    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=76" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=76" defer></script>
+    <script>
+        (function () {
+            const form = document.getElementById("discoverForm");
+            const queryInput = document.getElementById("discoverQuery");
+            const clearBtn = document.getElementById("clearDiscoverBtn");
+            ["filterType", "filterGenre", "filterYear", "filterSort"].forEach((id) => {
+                const el = document.getElementById(id);
+                if (el) el.addEventListener("change", () => form.submit());
+            });
+            if (clearBtn && queryInput) {
+                clearBtn.addEventListener("click", () => {
+                    queryInput.value = "";
+                    form.submit();
+                });
+            }
+        })();
+    </script>
+</body>
+</html>

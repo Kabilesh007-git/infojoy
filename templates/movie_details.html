@@ -1,3 +1,4 @@
+{% from "_media_card.html" import render_media_card %}
 <!DOCTYPE html>
 <html lang="en">
 
@@ -6,18 +7,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#0D0D0D">
     <title>INFOJOY | {{ movie }}</title>
-    <meta name="description" content="Explore details and download options for {{ movie }} on INFOJOY — Infinity of Joy.">
+    <meta name="description" content="Explore details, trailer, and download options for {{ movie }} on INFOJOY — Infinity of Joy.">
     <meta name="robots" content="noindex, nofollow">
     <link rel="canonical" href="{{ site_url }}/movie_details">
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=64">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style3.css') }}?v=64">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=64">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=77">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style3.css') }}?v=77">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=77">
 </head>
 
 <body>
@@ -45,27 +46,16 @@
                     alt="{{ movie }} poster"
                     class="poster"
                     id="moviePoster"
+                    width="500" height="750"
                     referrerpolicy="no-referrer"
                     decoding="async"
                     onerror="this.style.display='none'; document.getElementById('posterFallback').style.display='flex';"
                 >
                 <div class="poster-placeholder" id="posterFallback" style="display:none;">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                        <rect x="2" y="2" width="20" height="20" rx="2.18"></rect>
-                        <line x1="7" y1="2" x2="7" y2="22"></line>
-                        <line x1="17" y1="2" x2="17" y2="22"></line>
-                        <line x1="2" y1="12" x2="22" y2="12"></line>
-                    </svg>
                     <span>POSTER UNAVAILABLE</span>
                 </div>
                 {% else %}
                 <div class="poster-placeholder">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                        <rect x="2" y="2" width="20" height="20" rx="2.18"></rect>
-                        <line x1="7" y1="2" x2="7" y2="22"></line>
-                        <line x1="17" y1="2" x2="17" y2="22"></line>
-                        <line x1="2" y1="12" x2="22" y2="12"></line>
-                    </svg>
                     <span>POSTER UNAVAILABLE</span>
                 </div>
                 {% endif %}
@@ -76,7 +66,7 @@
 
                 <div class="title-section">
                     <div class="badge-row">
-                        <span class="movie-label">Featured release</span>
+                        <span class="movie-label">{{ 'Web Series' if content_type == 'series' else 'Featured Release' }}</span>
                         {% if quality %}
                         <span class="quality-pill">{{ quality }}</span>
                         {% endif %}
@@ -90,16 +80,56 @@
                         </span>
                         {% set movie_rating = details.get('Movie Rating') or details.get('TMDB Rating') %}
                         {% if movie_rating %}
-                        <span class="dot">•</span>
+                        <span class="dot">&bull;</span>
                         <span class="rating-inline">
-                            <span class="stars">★</span>
+                            <span class="stars">&#9733;</span>
                             <strong>{{ movie_rating }}</strong>
                         </span>
                         {% endif %}
                         {% if details.get('Genres') or details.get('TMDB Genres') %}
-                        <span class="dot">•</span>
+                        <span class="dot">&bull;</span>
                         <span>{{ details.get('Genres') or details.get('TMDB Genres') }}</span>
                         {% endif %}
+                    </div>
+
+                    <div class="hero-cta-row" style="margin-top: 18px;">
+                        {% if not details_token %}
+                        <form action="/downdload" method="POST" style="display:inline-flex;">
+                            <input type="hidden" name="movie" value="{{ search_query or movie }}">
+                            <button type="submit" class="primary-button">
+                                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+                                <span>Select Edition &amp; Download</span>
+                            </button>
+                        </form>
+                        {% endif %}
+
+                        {% if catalog_item and catalog_item.trailer_id %}
+                        <button type="button" class="secondary-button" data-trailer-id="{{ catalog_item.trailer_id }}" data-title="{{ movie }}">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+                                <polygon points="10 9 16 12 10 15 10 9" fill="currentColor"></polygon>
+                            </svg>
+                            <span>Watch Trailer</span>
+                        </button>
+                        {% endif %}
+
+                        <button type="button" class="secondary-button" id="streamPreviewBtn">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                <circle cx="12" cy="12" r="10"></circle>
+                                <polygon points="10 8 16 12 10 16 10 8" fill="currentColor"></polygon>
+                            </svg>
+                            <span>Stream Preview</span>
+                        </button>
+
+                        <button type="button" class="secondary-button"
+                            data-watchlist-id="{{ content_id or (catalog_item.id if catalog_item else movie|lower|replace(' ', '-')) }}"
+                            data-title="{{ movie }}"
+                            data-poster="{{ poster or '' }}"
+                            data-year="{{ details.get('Added On') or '' }}"
+                            data-rating="{{ (catalog_item.rating if catalog_item else '') }}"
+                            data-type="{{ content_type or 'movie' }}">
+                            <span>+ Watchlist</span>
+                        </button>
                     </div>
                 </div>
 
@@ -131,6 +161,7 @@
                         <strong>{{ details.get('Language', 'N/A') }}</strong>
                     </div>
 
+                    {% if details_token %}
                     <div class="detail-card">
                         <span>File Size</span>
                         <strong>{{ details.get('File Size', 'N/A') }}</strong>
@@ -150,20 +181,69 @@
                         <span>Format</span>
                         <strong>{{ details.get('Download Format', 'MP4') }}</strong>
                     </div>
+                    {% endif %}
                 </div>
 
-                <!-- DOWNLOAD COMMAND CENTER -->
+                <!-- CAST & CREW -->
+                {% if catalog_item and catalog_item.cast %}
+                <div style="margin-top: 24px;">
+                    <h2 style="font-size: 18px; margin-bottom: 6px;">Cast &amp; Crew</h2>
+                    <div class="cast-grid">
+                        {% for actor in catalog_item.cast %}
+                        <div class="cast-card">
+                            <strong>{{ actor }}</strong>
+                            <span>Cast</span>
+                        </div>
+                        {% endfor %}
+                        {% if catalog_item.director %}
+                        <div class="cast-card">
+                            <strong>{{ catalog_item.director }}</strong>
+                            <span>Director / Creator</span>
+                        </div>
+                        {% endif %}
+                    </div>
+                </div>
+                {% endif %}
+
+                <!-- SERIES SEASONS INFO -->
+                {% if catalog_item and catalog_item.media_type == 'series' and catalog_item.seasons %}
+                <div style="margin-top: 26px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+                        <h2 style="font-size: 18px;">Seasons &amp; Episodes</h2>
+                        <select id="seasonSelect" class="filter-select" style="width:auto; min-width:140px;" aria-label="Select Season">
+                            {% for s in range(1, catalog_item.seasons + 1) %}
+                            <option value="{{ s }}">Season {{ s }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="episode-list" id="episodeList">
+                        <div class="episode-card">
+                            <div>
+                                <strong id="seasonPackTitle" style="display:block; font-size:14px;">Season 1 &bull; Full Season &amp; Episode Pack</strong>
+                                <span style="font-size:12px; color:var(--text-secondary);">Avg. {{ catalog_item.runtime or '50 min / ep' }} &bull; Click Resolve to search available files</span>
+                            </div>
+                            <form action="/downdload" method="POST">
+                                <input type="hidden" name="movie" id="seasonResolveInput" value="{{ search_query or movie }}">
+                                <button type="submit" class="secondary-button" style="min-height:36px; padding:6px 14px; font-size:12px;">Resolve</button>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
+
+                <!-- DOWNLOAD COMMAND CENTER (Shown when resolved via /select_quality) -->
+                {% if details_token %}
                 <div class="download-section" id="downloadCard" data-is-vercel="{{ 'true' if is_vercel else 'false' }}">
                     <div class="download-movie-strip">
                         {% if poster %}
-                        <img src="{{ poster }}" alt="" class="mini-poster" referrerpolicy="no-referrer" decoding="async" onerror="this.style.display='none';">
+                        <img src="{{ poster }}" alt="" class="mini-poster" width="72" height="108" loading="lazy" referrerpolicy="no-referrer" decoding="async" onerror="this.style.display='none';">
                         {% endif %}
                         <div class="mini-movie-meta">
                             <strong>{{ movie }}</strong>
                             <div class="mini-movie-tags">
                                 <span class="mini-quality-tag">{{ quality or 'Standard' }}</span>
                                 {% if details.get('File Size') %}<span>{{ details.get('File Size') }}</span>{% endif %}
-                                {% if details.get('Video Resolution') %}<span>• {{ details.get('Video Resolution') }}</span>{% endif %}
+                                {% if details.get('Video Resolution') %}<span>&bull; {{ details.get('Video Resolution') }}</span>{% endif %}
                             </div>
                         </div>
                     </div>
@@ -183,49 +263,36 @@
                         </div>
                     </div>
 
-                    <!-- PROGRESS -->
                     <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressTrack">
                         <div id="progressBar" class="progress-bar"></div>
                     </div>
 
-                    <!-- DOWNLOAD TELEMETRY -->
                     <div class="download-stats">
                         <div class="stat-item">
                             <span>Speed</span>
                             <strong id="speed">0.00 MB/s</strong>
                         </div>
-
                         <div class="stat-item">
                             <span>Downloaded</span>
                             <strong id="downloaded">0.00 MB</strong>
                         </div>
-
                         <div class="stat-item">
                             <span>Elapsed</span>
                             <strong id="elapsed">00:00</strong>
                         </div>
-
                         <div class="stat-item">
                             <span>Remaining</span>
                             <strong id="eta">00:00</strong>
                         </div>
                     </div>
 
-                    <!-- ERROR / INFO BANNER -->
                     <div id="downloadFeedback" class="download-feedback" style="display:none;" role="alert"></div>
 
-                    <!-- BUTTONS -->
                     <div class="download-buttons">
-                        {% if not is_vercel or link %}
+                        {% if not is_vercel or has_download %}
                         <button type="button" id="downloadBtn" class="download-btn">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                {% if is_vercel %}
-                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                                <polyline points="7 10 12 15 17 10"></polyline>
-                                <line x1="12" y1="15" x2="12" y2="3"></line>
-                                {% else %}
                                 <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-                                {% endif %}
                             </svg>
                             <span>{% if is_vercel %}Download in INFOJOY{% else %}Start Turbo Download{% endif %}</span>
                         </button>
@@ -244,11 +311,6 @@
                         </button>
 
                         <a id="saveFileBtn" href="#" class="save-btn" style="display:none;">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                                <polyline points="7 10 12 15 17 10"></polyline>
-                                <line x1="12" y1="15" x2="12" y2="3"></line>
-                            </svg>
                             <span>Save to Device</span>
                         </a>
                         {% endif %}
@@ -270,8 +332,9 @@
                             </svg>
                             <span>Copy Link</span>
                         </button>
+                        {% endif %}
 
-                        <button type="button" class="utility-btn" id="shareMovieBtn" data-title="{{ movie }}" data-link="{{ link }}">
+                        <button type="button" class="utility-btn" id="shareMovieBtn" data-title="{{ movie }}">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <circle cx="18" cy="5" r="3"></circle>
                                 <circle cx="6" cy="12" r="3"></circle>
@@ -281,27 +344,95 @@
                             </svg>
                             <span>Share</span>
                         </button>
-                        {% endif %}
                     </div>
                 </div>
+                {% endif %}
 
             </section>
-
         </main>
+
+        <!-- SIMILAR MOVIES & SERIES -->
+        {% if similar_items %}
+        <section class="catalog-container" style="padding-top: 12px;">
+            <div class="carousel-section">
+                <div class="carousel-header">
+                    <div>
+                        <span class="section-label">More Like This</span>
+                        <h2>Similar Titles</h2>
+                    </div>
+                    <div class="carousel-nav-group">
+                        <button type="button" class="icon-btn" data-carousel-scroll="-1" data-carousel-target="trackSimilar" aria-label="Scroll left">&#8249;</button>
+                        <button type="button" class="icon-btn" data-carousel-scroll="1" data-carousel-target="trackSimilar" aria-label="Scroll right">&#8250;</button>
+                    </div>
+                </div>
+                <div class="carousel-track" id="trackSimilar">
+                    {% for item in similar_items %}
+                        {{ render_media_card(item) }}
+                    {% endfor %}
+                </div>
+            </div>
+        </section>
+        {% endif %}
     </div>
 
+    <!-- ADVANCED VIDEO PLAYER MODAL -->
+    <div class="cinema-modal" id="videoPlayerModal" role="dialog" aria-modal="true" aria-labelledby="playerModalTitle" hidden>
+        <div class="cinema-modal-dialog">
+            <div class="cinema-modal-head">
+                <h3 id="playerModalTitle" style="font-size: 16px;">INFOJOY Player</h3>
+                <button type="button" class="cinema-modal-close" id="closePlayerModal" aria-label="Close player">&times;</button>
+            </div>
+            <div class="ij-player" id="ijPlayerRoot">
+                <video id="ijVideo" playsinline preload="metadata" crossorigin="anonymous"></video>
+                <div id="ijPlayerStatus" hidden style="position:absolute; top:14px; left:14px; padding:6px 12px; border-radius:8px; background:rgba(8,11,18,0.85); font-size:12px; font-weight:600; border:1px solid rgba(255,255,255,0.14);"></div>
+                <div class="ij-player-controls">
+                    <input type="range" id="ijSeekBar" class="ij-seek-bar" min="0" max="100" value="0" step="0.1" aria-label="Seek">
+                    <div class="ij-controls-row">
+                        <div class="ij-controls-left">
+                            <button type="button" id="ijPlayBtn" class="ij-ctrl-btn">Play</button>
+                            <button type="button" id="ijMuteBtn" class="ij-ctrl-btn">Mute</button>
+                            <input type="range" id="ijVolSlider" min="0" max="1" step="0.05" value="1" style="width:72px;" aria-label="Volume">
+                            <span id="ijTimeLabel" style="font-family:var(--font-mono); font-size:12px; color:#fff;">00:00 / 00:00</span>
+                        </div>
+                        <div class="ij-controls-right">
+                            <select id="ijSpeedSelect" class="ij-ctrl-select" aria-label="Playback speed">
+                                <option value="0.5">0.5x</option>
+                                <option value="1" selected>1x</option>
+                                <option value="1.25">1.25x</option>
+                                <option value="1.5">1.5x</option>
+                                <option value="2">2x</option>
+                            </select>
+                            <select id="ijSubtitleSelect" class="ij-ctrl-select" aria-label="Subtitles" hidden></select>
+                            <select id="ijAudioSelect" class="ij-ctrl-select" aria-label="Audio track" hidden></select>
+                            <select id="ijQualitySelect" class="ij-ctrl-select" aria-label="Video quality" hidden></select>
+                            <button type="button" id="ijPipBtn" class="ij-ctrl-btn">PiP</button>
+                            <button type="button" id="ijFsBtn" class="ij-ctrl-btn">Fullscreen</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {% include "_footer.html" %}
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
     {% include "_download_dock.html" %}
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=64" defer></script>
-    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=64" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js" defer></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=77" defer></script>
+    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=77" defer></script>
+    <script src="{{ url_for('static', filename='js/video-player.js') }}?v=77" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=77" defer></script>
     <script>
         const IS_VERCEL = {{ 'true' if is_vercel else 'false' }};
-        const MOVIE_DOWNLOAD_URL = {{ (link or '') | tojson }};
         const RAW_MOVIE_NAME = {{ (movie or 'movie') | tojson }};
         const RAW_QUALITY = {{ (quality or '') | tojson }};
         const MOVIE_POSTER = {{ (poster or '') | tojson }};
         const DETAILS_TOKEN = {{ (details_token or '') | tojson }};
+        const MOVIE_DOWNLOAD_URL = {{ (link or '') | tojson }};
+        const CONTENT_TYPE = {{ (content_type or 'movie') | tojson }};
+        const CONTENT_ID = {{ (content_id or '') | tojson }};
         const INITIAL_STATUS = {{ download_status | tojson }};
 
         function showToast(text) {
@@ -323,23 +454,62 @@
                     const ta = document.createElement("textarea");
                     ta.value = url; document.body.appendChild(ta);
                     ta.select(); document.execCommand("copy"); ta.remove();
+                    showToast("Download link copied!");
                 }
-                showToast("Download link copied!");
             });
         }
+
+        const streamPreviewBtn = document.getElementById("streamPreviewBtn");
+        if (streamPreviewBtn) {
+            streamPreviewBtn.addEventListener("click", function () {
+                if (!window.InfojoyPlayer) return;
+                window.InfojoyPlayer.open({
+                    src: "/static/video/infojoy-intro.webm",
+                    title: `${RAW_MOVIE_NAME} — Authorized Preview`,
+                    subtitles: [
+                        { label: "English", lang: "en", src: "/static/video/sample-en.vtt" }
+                    ],
+                    meta: {
+                        id: CONTENT_ID || RAW_MOVIE_NAME.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+                        title: RAW_MOVIE_NAME,
+                        poster: MOVIE_POSTER,
+                        year: {{ (details.get('Added On') or '') | tojson }},
+                        rating: {{ (catalog_item.rating if catalog_item else '') | tojson }},
+                        media_type: CONTENT_TYPE
+                    }
+                });
+            });
+        }
+
+        const seasonSelect = document.getElementById("seasonSelect");
+        const seasonPackTitle = document.getElementById("seasonPackTitle");
+        const seasonResolveInput = document.getElementById("seasonResolveInput");
+        if (seasonSelect && seasonPackTitle) {
+            seasonSelect.addEventListener("change", function () {
+                const sNum = this.value || "1";
+                seasonPackTitle.textContent = `Season ${sNum} \u2022 Full Season & Episode Pack`;
+                if (seasonResolveInput) {
+                    seasonResolveInput.value = `${RAW_MOVIE_NAME} Season ${sNum}`;
+                }
+            });
+        }
+
         const shareMovieBtn = document.getElementById("shareMovieBtn");
         if (shareMovieBtn) {
             shareMovieBtn.addEventListener("click", async function () {
                 const title = this.dataset.title || "INFOJOY Movie";
-                const link = this.dataset.link || window.location.href;
+                const link = window.location.href;
                 if (navigator.share) {
                     try {
-                        await navigator.share({ title: `INFOJOY — ${title}`,
-                            text: `Download ${title} on INFOJOY`, url: link });
+                        await navigator.share({
+                            title: `INFOJOY — ${title}`,
+                            text: `Watch or download ${title} on INFOJOY`,
+                            url: link
+                        });
                         return;
                     } catch (err) { if (err && err.name === "AbortError") return; }
                 }
-                if (copyLinkBtn) copyLinkBtn.click();
+                try { await navigator.clipboard.writeText(link); showToast("Link copied to clipboard!"); } catch (e) {}
             });
         }
 
@@ -386,12 +556,14 @@
             const isCancelled = st === "cancelled";
             const isCompleted = st === "completed";
             const isFailed = st === "failed" || st === "error";
-            const isRunning = ["downloading", "connecting", "queued", "cancelling", "finalizing"].includes(st);
-            const pct = isCancelled ? 0 : (isCompleted ? 100 : (job.total > 0 ? Math.min(100, (job.downloaded / job.total) * 100) : 0));
-            const labels = { queued: "Queued", connecting: "Connecting", downloading: "Downloading",
-                cancelling: "Cancelling", finalizing: "Finalizing",
-                paused: "Paused", completed: "Completed", failed: "Failed", cancelled: "Cancelled" };
-            const titles = { queued: "Queued in downloads panel", connecting: "Connecting to media server…",
+            const isRunning = ["queued", "resolving", "validating", "connecting", "downloading", "cancelling", "finalizing"].includes(st);
+            const pct = isCancelled ? 0 : (isCompleted ? 100 : (job.total > 0 ? Math.min(99.99, (job.downloaded / job.total) * 100) : (Number(job.percentage) || 0)));
+            const labels = { queued: "Queued", resolving: "Resolving", validating: "Validating",
+                connecting: "Connecting", downloading: "Downloading", cancelling: "Cancelling",
+                finalizing: "Finalizing", paused: "Paused", completed: "Completed",
+                failed: "Failed", cancelled: "Cancelled" };
+            const titles = { queued: "Queued in downloads panel", resolving: "Resolving authorized source…",
+                validating: "Validating media resource…", connecting: "Connecting to media server…",
                 downloading: "Downloading inside INFOJOY…", cancelling: "Cancelling download…",
                 finalizing: "Finalizing file…", paused: "Download paused",
                 completed: "Download completed!", failed: "Download failed", cancelled: "Download cancelled" };
@@ -404,7 +576,7 @@
             document.getElementById("downloadPercentage").textContent = pct.toFixed(2) + "%";
             const bar = document.getElementById("progressBar");
             bar.style.width = pct + "%";
-            bar.classList.toggle("is-active", st === "downloading" || st === "connecting" || st === "finalizing");
+            bar.classList.toggle("is-active", isRunning);
             bar.classList.toggle("is-completed", isCompleted);
             bar.classList.toggle("is-cancelled", isCancelled);
             bar.classList.toggle("is-failed", isFailed);
@@ -418,7 +590,7 @@
             document.getElementById("eta").textContent = (isCancelled || isCompleted || isFailed)
                 ? "00:00"
                 : (job.eta != null ? fmtDuration(job.eta) : "00:00");
-            const active = ["queued", "connecting", "downloading", "cancelling", "finalizing", "paused"].includes(st);
+            const active = isRunning || st === "paused";
             if (downloadBtn) {
                 downloadBtn.disabled = active;
                 downloadBtn.querySelector("span").textContent = st === "cancelling" ? "Cancelling…"
@@ -433,7 +605,7 @@
                 pauseBtn.querySelector("span").textContent = st === "paused" ? "Resume" : "Pause";
             }
             if (cancelBtn) {
-                cancelBtn.style.display = ["queued", "connecting", "downloading", "paused", "cancelling"].includes(st)
+                cancelBtn.style.display = ["queued", "resolving", "validating", "connecting", "downloading", "paused", "cancelling"].includes(st)
                     ? "inline-flex" : "none";
                 cancelBtn.disabled = st === "cancelling";
                 const cSpan = cancelBtn.querySelector("span");
@@ -459,6 +631,7 @@
             if (!window.InfojoyDownloads) { setFeedback("Download manager did not load. Refresh the page.", "error"); return; }
             currentJob = window.InfojoyDownloads.enqueue({
                 title: RAW_MOVIE_NAME, quality: RAW_QUALITY, poster: MOVIE_POSTER,
+                contentType: CONTENT_TYPE, contentId: CONTENT_ID,
                 filename: suggestedFilename(), mode: IS_VERCEL ? "web" : "local",
                 detailsToken: DETAILS_TOKEN, directUrl: MOVIE_DOWNLOAD_URL
             });
@@ -478,11 +651,22 @@
         /* Manager script is deferred; wire up once it is ready, and adopt
            a still-running local job so its progress shows in the dock. */
         window.addEventListener("DOMContentLoaded", function () {
+            if (window.InfojoyCatalog && CONTENT_ID) {
+                window.InfojoyCatalog.recordHistory({
+                    id: CONTENT_ID,
+                    title: RAW_MOVIE_NAME,
+                    poster: MOVIE_POSTER,
+                    year: {{ (details.get('Added On') or '') | tojson }},
+                    rating: {{ (catalog_item.rating if catalog_item else '') | tojson }},
+                    media_type: CONTENT_TYPE
+                });
+            }
             if (!window.InfojoyDownloads) return;
             window.InfojoyDownloads.onUpdate(syncCard);
             if (!IS_VERCEL && INITIAL_STATUS && INITIAL_STATUS.running) {
                 currentJob = window.InfojoyDownloads.enqueue({
                     title: RAW_MOVIE_NAME, quality: RAW_QUALITY, poster: MOVIE_POSTER,
+                    contentType: CONTENT_TYPE, contentId: CONTENT_ID,
                     filename: suggestedFilename(), mode: "local",
                     detailsToken: DETAILS_TOKEN, directUrl: MOVIE_DOWNLOAD_URL,
                     serverJobId: INITIAL_STATUS.job_id || ""

@@ -632,3 +632,40 @@
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
+
+/* Five-stage download resolution pipeline checklist */
+.dl-pipeline-stages {
+    list-style: none;
+    margin: 0.55rem 0 0.35rem;
+    padding: 0.45rem 0.65rem;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: grid;
+    gap: 0.28rem;
+    font-size: 0.78rem;
+}
+.dl-stage {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    color: rgba(255, 255, 255, 0.68);
+}
+.dl-stage-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.28);
+    flex-shrink: 0;
+}
+.dl-stage-name { flex: 1; }
+.dl-stage-state { text-transform: capitalize; font-weight: 600; font-size: 0.72rem; }
+.dl-stage-completed { color: #7ef29a; }
+.dl-stage-completed .dl-stage-dot { background: #34d399; }
+.dl-stage-running { color: #93c5fd; }
+.dl-stage-running .dl-stage-dot { background: #60a5fa; }
+.dl-stage-failed { color: #fca5a5; }
+.dl-stage-failed .dl-stage-dot { background: #f87171; }
+.dl-stage-cancelled { color: #fcd34d; }
+.dl-stage-cancelled .dl-stage-dot { background: #fbbf24; }
+.dl-stage-err { color: #fca5a5; font-size: 0.72rem; }

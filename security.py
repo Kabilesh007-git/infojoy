@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import threading
+import time
+from collections import OrderedDict
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -35,6 +38,47 @@ _NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
 _IPV6_ULA = ipaddress.ip_network("fc00::/7")
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_DNS_CACHE_LOCK = threading.Lock()
+_DNS_CACHE: OrderedDict[tuple[str, int], tuple[float, list[ipaddress.IPv4Address | ipaddress.IPv6Address]]] = OrderedDict()
+_DNS_CACHE_TTL = 15.0
+_DNS_CACHE_MAX = 512
+
+
+def _resolve_ips_cached(hostname: str, lookup_port: int) -> tuple[bool, str | None, list]:
+    now = time.monotonic()
+    key = (hostname, lookup_port)
+    with _DNS_CACHE_LOCK:
+        cached = _DNS_CACHE.get(key)
+        if cached and now < cached[0]:
+            _DNS_CACHE.move_to_end(key)
+            return True, None, cached[1]
+        if cached:
+            _DNS_CACHE.pop(key, None)
+
+    try:
+        resolved = socket.getaddrinfo(hostname, lookup_port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        return False, f"Host could not be resolved: {exc}", []
+
+    if not resolved:
+        return False, "Host could not be resolved.", []
+
+    ips = []
+    for _, _, _, _, sockaddr in resolved:
+        addr_str = sockaddr[0]
+        if "%" in addr_str:
+            addr_str = addr_str.split("%", 1)[0]
+        try:
+            ips.append(ipaddress.ip_address(addr_str))
+        except ValueError:
+            return False, "Resolved address is invalid.", []
+
+    with _DNS_CACHE_LOCK:
+        _DNS_CACHE[key] = (now + _DNS_CACHE_TTL, ips)
+        _DNS_CACHE.move_to_end(key)
+        while len(_DNS_CACHE) > _DNS_CACHE_MAX:
+            _DNS_CACHE.popitem(last=False)
+    return True, None, ips
 
 
 def is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -120,23 +164,11 @@ def validate_safe_url(url: str, *, resolve_dns: bool = True) -> tuple[bool, str 
         return True, None
 
     lookup_port = port or (443 if parsed.scheme.lower() == "https" else 80)
-    try:
-        resolved = socket.getaddrinfo(hostname, lookup_port, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        return False, f"Host could not be resolved: {exc}"
+    ok_dns, dns_err, ips = _resolve_ips_cached(hostname, lookup_port)
+    if not ok_dns:
+        return False, dns_err
 
-    if not resolved:
-        return False, "Host could not be resolved."
-
-    for _, _, _, _, sockaddr in resolved:
-        addr_str = sockaddr[0]
-        # Strip IPv6 scope ID if present (e.g. fe80::1%eth0)
-        if "%" in addr_str:
-            addr_str = addr_str.split("%", 1)[0]
-        try:
-            resolved_ip = ipaddress.ip_address(addr_str)
-        except ValueError:
-            return False, "Resolved address is invalid."
+    for resolved_ip in ips:
         if is_blocked_ip(resolved_ip):
             return False, "Host resolves to a blocked IP address."
 

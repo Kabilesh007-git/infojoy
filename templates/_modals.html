@@ -1,0 +1,95 @@
+    <!-- WATCHLIST & PROFILE DRAWERS + TRAILER MODAL -->
+    <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
+
+    <aside class="side-drawer" id="watchlistDrawer" aria-label="My Watchlist" hidden>
+        <div class="drawer-head">
+            <div>
+                <h2 style="font-size: 18px;">My Watchlist</h2>
+                <p id="watchlistSyncStatus" style="font-size: 12px; color: var(--text-secondary);">Saved on this device</p>
+            </div>
+            <button type="button" class="cinema-modal-close" data-close-drawer aria-label="Close Watchlist">&times;</button>
+        </div>
+        <div class="drawer-body" id="watchlistDrawerBody"></div>
+        <div style="padding: 0 16px 16px;">
+            <a href="/watchlist" class="secondary-button" style="display:inline-flex;">Open full watchlist page</a>
+        </div>
+    </aside>
+
+    <aside class="side-drawer" id="profileDrawer" aria-label="User Profile and Account" hidden>
+        <div class="drawer-head">
+            <div>
+                <h2 style="font-size: 18px;" id="profileDrawerHeading">Account &amp; Profile</h2>
+                <p id="profileDrawerSub" style="font-size: 12px; color: var(--text-secondary);">Sign in to sync across devices</p>
+            </div>
+            <button type="button" class="cinema-modal-close" data-close-drawer aria-label="Close Profile">&times;</button>
+        </div>
+        <div class="drawer-body">
+            <!-- AUTH PANEL (Shown when signed out) -->
+            <div id="authSection" style="background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 14px; padding: 16px;">
+                <div style="display:flex; gap:8px; margin-bottom:14px;">
+                    <button type="button" id="tabLoginBtn" class="primary-button" style="flex:1; min-height:36px; padding:6px 10px; font-size:13px;">Sign In</button>
+                    <button type="button" id="tabRegisterBtn" class="secondary-button" style="flex:1; min-height:36px; padding:6px 10px; font-size:13px;">Register</button>
+                </div>
+
+                <form id="loginForm" style="display:grid; gap:10px;">
+                    <input type="text" id="loginIdentifier" placeholder="Username or Email" required autocomplete="username" style="background:var(--bg-main); border:1px solid var(--border-bright); border-radius:10px; padding:9px 12px; color:#fff; font-size:13px;">
+                    <input type="password" id="loginPassword" placeholder="Password" required autocomplete="current-password" style="background:var(--bg-main); border:1px solid var(--border-bright); border-radius:10px; padding:9px 12px; color:#fff; font-size:13px;">
+                    <button type="submit" class="primary-button" style="min-height:38px;">Sign In to INFOJOY</button>
+                </form>
+
+                <form id="registerForm" style="display:none; gap:10px;">
+                    <input type="text" id="regUsername" placeholder="Username (3-32 chars)" required autocomplete="username" style="background:var(--bg-main); border:1px solid var(--border-bright); border-radius:10px; padding:9px 12px; color:#fff; font-size:13px;">
+                    <input type="email" id="regEmail" placeholder="Email address" required autocomplete="email" style="background:var(--bg-main); border:1px solid var(--border-bright); border-radius:10px; padding:9px 12px; color:#fff; font-size:13px;">
+                    <input type="password" id="regPassword" placeholder="Password (min 8 chars)" required minlength="8" autocomplete="new-password" style="background:var(--bg-main); border:1px solid var(--border-bright); border-radius:10px; padding:9px 12px; color:#fff; font-size:13px;">
+                    <button type="submit" class="primary-button" style="min-height:38px;">Create Account</button>
+                </form>
+
+                <p id="authFeedback" role="alert" style="font-size:12px; margin-top:10px; color:#FCA5A5;" hidden></p>
+            </div>
+
+            <!-- PROFILE SETTINGS PANEL -->
+            <div id="profileSection" style="background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 14px; padding: 16px;">
+                <div id="signedInBanner" style="display:none; justify-content:space-between; align-items:center; margin-bottom:12px; padding-bottom:10px; border-bottom:1px solid var(--border-subtle);">
+                    <div>
+                        <strong id="signedInUsername" style="font-size:14px; display:block;"></strong>
+                        <span id="signedInEmail" style="font-size:11px; color:var(--text-secondary);"></span>
+                    </div>
+                    <button type="button" id="logoutBtn" class="secondary-button" style="min-height:32px; padding:4px 12px; font-size:12px;">Sign Out</button>
+                </div>
+
+                <label for="profileNameInput" style="display:block; font-size:12px; color:var(--text-secondary); margin-bottom:6px;">Display Name</label>
+                <div style="display:flex; gap:8px; margin-bottom:12px;">
+                    <input type="text" id="profileNameInput" placeholder="Cinema Lover" maxlength="40" style="flex:1; background:var(--bg-main); border:1px solid var(--border-bright); border-radius:10px; padding:8px 12px; color:#fff; font-size:14px;">
+                    <button type="button" id="saveProfileBtn" class="primary-button" style="min-height:38px; padding:6px 14px;">Save</button>
+                </div>
+
+                <label for="prefQualitySelect" style="display:block; font-size:12px; color:var(--text-secondary); margin-bottom:6px;">Preferred Quality</label>
+                <select id="prefQualitySelect" class="filter-select">
+                    <option value="auto">Auto (Best Available)</option>
+                    <option value="4K">4K Ultra HD</option>
+                    <option value="1080p">1080p Full HD</option>
+                    <option value="720p">720p HD</option>
+                    <option value="480p">480p Standard</option>
+                </select>
+            </div>
+
+            <div style="background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 14px; padding: 16px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                    <h3 style="font-size:14px;">Recently Viewed</h3>
+                    <button type="button" id="clearHistoryBtn" style="background:none; border:none; color:var(--accent-secondary); font-size:12px;">Clear</button>
+                </div>
+                <div id="profileRecentList" style="display:grid; gap:8px;"></div>
+                <a href="/profile" class="secondary-button" style="display:inline-flex; margin-top:12px;">Open full profile page</a>
+            </div>
+        </div>
+    </aside>
+
+    <div class="cinema-modal" id="trailerModal" role="dialog" aria-modal="true" aria-labelledby="trailerModalTitle" hidden>
+        <div class="cinema-modal-dialog">
+            <div class="cinema-modal-head">
+                <h3 id="trailerModalTitle" style="font-size: 16px;">Official Trailer</h3>
+                <button type="button" class="cinema-modal-close" id="closeTrailerModal" aria-label="Close trailer">&times;</button>
+            </div>
+            <div class="trailer-frame-wrap" id="trailerFrameWrap"></div>
+        </div>
+    </div>

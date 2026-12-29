@@ -1,0 +1,180 @@
+{% from "_media_card.html" import render_media_card %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    {% set page_title = "INFOJOY — " ~ heading %}
+    {% set page_description = subheading %}
+    {% set canonical_path = "/" ~ mode %}
+    {% include "_head.html" %}
+</head>
+<body>
+    <div class="ambient ambient-purple" aria-hidden="true"></div>
+    <div class="ambient ambient-cyan" aria-hidden="true"></div>
+    {% set active_page = mode %}
+    {% include "_header.html" %}
+
+    <main class="discover-shell">
+        <section class="discover-hero">
+            <span class="section-label">{{ 'Search & Discovery' if mode == 'search' else 'INFOJOY Catalog' }}</span>
+            <h1>{{ heading }}</h1>
+            <p class="page-subheading">{{ subheading }}</p>
+
+            <form action="/{{ mode }}" method="GET" id="catalogForm" class="catalog-form" role="search">
+                <div class="search-box">
+                    <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="11" cy="11" r="7"></circle>
+                        <path d="m20 20-4-4"></path>
+                    </svg>
+                    <input type="search" name="q" id="catalogQuery" value="{{ query }}" maxlength="120"
+                           placeholder="Search title, actor, director or genre..." autocomplete="off"
+                           aria-label="Search titles" {% if mode == 'search' %}aria-expanded="false" aria-controls="catalogSuggestions"{% endif %}>
+                    <button type="submit"><span>Search</span></button>
+                    {% if mode == 'search' %}
+                    <div class="search-suggestions catalog-suggestions" id="catalogSuggestions" hidden></div>
+                    {% endif %}
+                </div>
+
+                <div class="discover-filters">
+                    {% if mode == 'search' %}
+                    <select name="type" class="filter-select catalog-filter" aria-label="Media type">
+                        <option value="all" {% if media_type == 'all' %}selected{% endif %}>Movies &amp; Series</option>
+                        <option value="movie" {% if media_type == 'movie' %}selected{% endif %}>Movies Only</option>
+                        <option value="series" {% if media_type == 'series' %}selected{% endif %}>Web Series Only</option>
+                    </select>
+                    {% endif %}
+                    <select name="genre" class="filter-select catalog-filter" aria-label="Genre">
+                        <option value="all" {% if genre == 'all' %}selected{% endif %}>All Genres</option>
+                        {% for g in genres %}
+                        <option value="{{ g | lower }}" {% if genre == g | lower %}selected{% endif %}>{{ g }}</option>
+                        {% endfor %}
+                    </select>
+                    <select name="year" class="filter-select catalog-filter" aria-label="Release year">
+                        <option value="all" {% if year == 'all' %}selected{% endif %}>Any Year</option>
+                        <option value="2020s" {% if year == '2020s' %}selected{% endif %}>2020s</option>
+                        <option value="2010s" {% if year == '2010s' %}selected{% endif %}>2010s</option>
+                        <option value="classic" {% if year == 'classic' %}selected{% endif %}>Classics (pre-2010)</option>
+                        {% for y in years %}
+                        <option value="{{ y }}" {% if year == y | string %}selected{% endif %}>{{ y }}</option>
+                        {% endfor %}
+                    </select>
+                    <select name="rating" class="filter-select catalog-filter" aria-label="Minimum rating">
+                        <option value="all" {% if rating == 'all' %}selected{% endif %}>Any Rating</option>
+                        {% for r in ['9', '8.5', '8', '7.5', '7'] %}
+                        <option value="{{ r }}" {% if rating == r %}selected{% endif %}>&#9733; {{ r }} &amp; above</option>
+                        {% endfor %}
+                    </select>
+                    <select name="sort" class="filter-select catalog-filter" aria-label="Sort by">
+                        <option value="popular" {% if sort == 'popular' %}selected{% endif %}>Most Popular</option>
+                        <option value="rating" {% if sort == 'rating' %}selected{% endif %}>Highest Rated</option>
+                        <option value="newest" {% if sort == 'newest' %}selected{% endif %}>Newest First</option>
+                        <option value="title" {% if sort == 'title' %}selected{% endif %}>A – Z</option>
+                    </select>
+                </div>
+            </form>
+
+            <div class="trending-chips">
+                <span>Trending:</span>
+                {% for term in ['Dune', 'Interstellar', 'Oppenheimer', 'Stranger Things', 'Breaking Bad', 'Severance'] %}
+                <a href="/search?q={{ term | urlencode }}" class="recent-chip">{{ term }}</a>
+                {% endfor %}
+            </div>
+        </section>
+
+        <p class="result-count" role="status">
+            Showing <strong>{{ items | length }}</strong>
+            {{ 'result' if items | length == 1 else 'results' }}{% if query %} for &ldquo;{{ query }}&rdquo;{% endif %}
+        </p>
+
+        {% if items %}
+        <div class="discover-grid" id="catalogGrid">
+            {% for item in items %}
+                {{ render_media_card(item) }}
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="empty-state-box">
+            <h2>No titles match{% if query %} &ldquo;{{ query }}&rdquo;{% endif %}</h2>
+            <p>Try a different spelling, or clear a filter or two — the catalog is small and curated.</p>
+            <div class="empty-state-actions">
+                <a href="/{{ mode }}" class="secondary-button">Reset filters</a>
+                <a href="/discover" class="primary-button">Browse everything</a>
+            </div>
+        </div>
+        {% if trending %}
+        <h2 class="section-heading">Trending instead</h2>
+        <div class="discover-grid">
+            {% for item in trending %}
+                {{ render_media_card(item) }}
+            {% endfor %}
+        </div>
+        {% endif %}
+        {% endif %}
+    </main>
+
+    {% include "_footer.html" %}
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    {% include "_download_dock.html" %}
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=76" defer></script>
+    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=76" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=76" defer></script>
+    <script>
+        (function () {
+            var form = document.getElementById("catalogForm");
+            document.querySelectorAll(".catalog-filter").forEach(function (el) {
+                el.addEventListener("change", function () { form.submit(); });
+            });
+            {% if mode == 'search' %}
+            var input = document.getElementById("catalogQuery");
+            var box = document.getElementById("catalogSuggestions");
+            var timer = null;
+            function hide() { box.hidden = true; input.setAttribute("aria-expanded", "false"); }
+            input.addEventListener("input", function () {
+                clearTimeout(timer);
+                var q = input.value.trim();
+                if (q.length < 2) { hide(); return; }
+                timer = setTimeout(async function () {
+                    try {
+                        var r = await fetch("/api/suggestions?live=0&q=" + encodeURIComponent(q));
+                        var data = await r.json();
+                        var list = data.suggestions || [];
+                        if (!list.length) { hide(); return; }
+                        box.innerHTML = "";
+                        list.forEach(function (s) {
+                            var a = document.createElement("a");
+                            a.className = "suggestion-item";
+                            a.href = s.id ? "/title/" + encodeURIComponent(s.id)
+                                          : "/search?q=" + encodeURIComponent(s.title || "");
+                            if (s.poster) {
+                                var img = document.createElement("img");
+                                img.src = s.poster; img.alt = "";
+                                img.className = "suggestion-poster";
+                                img.loading = "lazy"; img.decoding = "async";
+                                img.referrerPolicy = "no-referrer";
+                                a.appendChild(img);
+                            }
+                            var text = document.createElement("span");
+                            text.className = "suggestion-title";
+                            text.textContent = s.title || "";
+                            a.appendChild(text);
+                            var meta = document.createElement("span");
+                            meta.className = "suggestion-meta";
+                            meta.textContent = s.year || "";
+                            a.appendChild(meta);
+                            box.appendChild(a);
+                        });
+                        box.hidden = false;
+                        input.setAttribute("aria-expanded", "true");
+                    } catch (e) { hide(); }
+                }, 220);
+            });
+            document.addEventListener("click", function (e) {
+                if (!box.contains(e.target) && e.target !== input) hide();
+            });
+            document.addEventListener("keydown", function (e) {
+                if (e.key === "Escape") hide();
+            });
+            {% endif %}
+        })();
+    </script>
+</body>
+</html>

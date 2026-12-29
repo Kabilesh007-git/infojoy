@@ -125,6 +125,7 @@ class TestDownloadSystem(unittest.TestCase):
 
         with (
             patch.object(web, "IS_VERCEL", False),
+            patch.object(web.MediaValidationEngine, "validate", return_value=None),
             patch.object(web.MovieDownloader, "download", _fake_download),
         ):
             r_start = self.client.post("/start_download", json={"details_token": token})
@@ -242,6 +243,7 @@ class TestDownloadSystem(unittest.TestCase):
 
         with (
             patch.object(web, "IS_VERCEL", False),
+            patch.object(web.MediaValidationEngine, "validate", return_value=None),
             patch.object(web.MovieDownloader, "download", _slow_dl),
         ):
             r1 = self.client.post("/start_download", json={"details_token": token})
@@ -277,6 +279,7 @@ class TestDownloadSystem(unittest.TestCase):
 
         with (
             patch.object(web, "IS_VERCEL", False),
+            patch.object(web.MediaValidationEngine, "validate", return_value=None),
             patch.object(web.MovieDownloader, "download", _instant_complete),
         ):
             r_start = self.client.post("/start_download", json={"details_token": token})
