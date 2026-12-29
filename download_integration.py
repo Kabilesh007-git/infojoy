@@ -49,6 +49,7 @@ class NormalizedDownloadRequest:
     details: dict[str, Any] = field(default_factory=dict)
     qualities: list[str] = field(default_factory=list)
     content_type: str = "movie"
+    source_page_url: str = ""
 
     def content_key(self) -> str:
         """Return a collision-free key for active-job deduplication."""
@@ -70,6 +71,7 @@ class NormalizedDownloadRequest:
         target.filename = self.filename
         target.content_type = "movie"
         target.content_id = self.content_id
+        target.source_page_url = self.source_page_url
         return target
 
 
@@ -95,6 +97,12 @@ def resolve_from_details_token(
     content_id = str(token_data.get("cid") or f"movie:{title.lower()}").strip()
     filename = str(token_data.get("fn") or "").strip() or sanitize_download_filename(title, quality)
 
+    source_page_url = str(token_data.get("src_page") or "").strip()
+    if source_page_url:
+        sp_ok, sp_reason = validate_safe_url(source_page_url, resolve_dns=False)
+        if not sp_ok:
+            return None, 400, f"Source page URL blocked: {sp_reason}"
+
     req = NormalizedDownloadRequest(
         content_id=content_id,
         content_title=title,
@@ -107,5 +115,6 @@ def resolve_from_details_token(
         language=str(token_data.get("lang") or (token_data.get("d") or {}).get("Language") or ""),
         details=dict(token_data.get("d") or {}),
         qualities=list(token_data.get("qs") or ([quality] if quality else [])),
+        source_page_url=source_page_url,
     )
     return req, 200, ""

@@ -125,3 +125,32 @@ class TestUserAccountsAndSync(unittest.TestCase):
         sugs = self.client.get("/api/suggestions?q=dune&live=0").get_json()
         self.assertTrue(sugs["success"])
         self.assertTrue(any("Dune" in s["title"] for s in sugs["suggestions"]))
+
+    def test_failure_modes_and_wsgi_entrypoint(self):
+        # Missing CSRF token returns 403
+        no_csrf = self.client.post("/api/auth/login", json={
+            "identifier": "unknown_user",
+            "password": "WrongPassword123",
+        })
+        self.assertEqual(no_csrf.status_code, 403)
+
+        # Invalid login with valid CSRF returns 401
+        bad_login = self._post("/api/auth/login", json={
+            "identifier": "unknown_user",
+            "password": "WrongPassword123",
+        })
+        self.assertEqual(bad_login.status_code, 401)
+        self.assertFalse(bad_login.get_json()["success"])
+
+        # Empty search / suggestions handled gracefully
+        empty_sugs = self.client.get("/api/suggestions?q=&live=0")
+        self.assertEqual(empty_sugs.status_code, 200)
+        self.assertTrue(empty_sugs.get_json()["success"])
+
+        # Invalid pagination returns 400
+        bad_page = self.client.get("/api/search?q=dune&page=notanumber")
+        self.assertEqual(bad_page.status_code, 400)
+
+        # WSGI app is importable
+        import wsgi
+        self.assertIsNotNone(wsgi.app)

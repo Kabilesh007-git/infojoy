@@ -16,9 +16,9 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 
     <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=75">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=75">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=75">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=76">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=76">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=76">
 </head>
 
 <body>
@@ -44,7 +44,12 @@
                     </svg>
                     <input type="search" name="q" id="discoverQuery" value="{{ query }}" placeholder="Search title, actor (e.g., Nolan, Zendaya), or genre..." autocomplete="off">
                     <button type="button" id="clearDiscoverBtn" style="background:none; border:none; color:var(--text-muted); padding:0 8px; font-size:12px;" {% if not query %}hidden{% endif %}>Clear</button>
-                    <button type="submit"><span>Filter</span></button>
+                    <button type="submit" aria-label="Filter results">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+                        </svg>
+                        <span>Filter</span>
+                    </button>
                 </div>
 
                 <div class="discover-filters">
@@ -125,9 +130,9 @@
     {% include "_footer.html" %}
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     {% include "_download_dock.html" %}
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=75" defer></script>
-    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=75" defer></script>
-    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=75" defer></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=76" defer></script>
+    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=76" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=76" defer></script>
     <script>
         (function () {
             const form = document.getElementById("discoverForm");

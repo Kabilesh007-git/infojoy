@@ -57,6 +57,10 @@ logging.basicConfig(
 logger = logging.getLogger("infojoy.web")
 
 from downloader import MovieDownloader, get_download_folder
+from download_engine.errors import DownloadEngineError, DownloadErrorCode
+from download_engine.media_validator import MediaValidationEngine
+from download_engine.pipeline import PipelineManager
+from download_engine.states import DownloadState
 from download_integration import (
     NormalizedDownloadRequest,
     resolve_from_details_token,
@@ -97,23 +101,46 @@ app = Flask(
     static_url_path="/static",
 )
 
-_configured_secret = os.getenv("FLASK_SECRET_KEY", "").strip()
-SECRET_KEY_CONFIGURED = bool(_configured_secret)
-if _configured_secret:
-    _secret_key = _configured_secret
-elif os.getenv("INFOJOY_REQUIRE_SECRET_KEY", "0") == "1":
-    raise RuntimeError(
-        "FLASK_SECRET_KEY environment variable is required when INFOJOY_REQUIRE_SECRET_KEY=1."
-    )
-else:
-    _secret_key = secrets.token_hex(32)
+def _load_dotenv_if_present(env_path: str) -> None:
+    """Load key=value pairs from a local .env file without overriding existing env vars."""
+    if not os.path.isfile(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key and key not in os.environ:
+                    os.environ[key] = val
+    except OSError as exc:
+        logger.warning("Could not read .env file: %s", exc)
+
+
+def resolve_secret_key() -> tuple[str, bool]:
+    """Return (secret_key, is_configured) enforcing INFOJOY_REQUIRE_SECRET_KEY=1."""
+    configured = os.getenv("FLASK_SECRET_KEY", "").strip()
+    if configured:
+        return configured, True
+    if os.getenv("INFOJOY_REQUIRE_SECRET_KEY", "0") == "1":
+        raise RuntimeError(
+            "FLASK_SECRET_KEY environment variable is required when INFOJOY_REQUIRE_SECRET_KEY=1."
+        )
     warnings.warn(
         "FLASK_SECRET_KEY is not set; using an ephemeral per-process secret key. "
         "Set FLASK_SECRET_KEY in production so signed tokens and sessions remain "
         "consistent across workers and restarts.",
         RuntimeWarning,
-        stacklevel=1,
+        stacklevel=2,
     )
+    return secrets.token_hex(32), False
+
+
+_load_dotenv_if_present(os.path.join(BASE_DIR, ".env"))
+_secret_key, SECRET_KEY_CONFIGURED = resolve_secret_key()
 
 app.secret_key = _secret_key
 app.config.update(
@@ -775,7 +802,7 @@ def apply_perf_and_security_headers(response):
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline'; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com data:; "
         "img-src 'self' data: https:; "
@@ -2127,6 +2154,91 @@ def run_download(job_id: str, target_data):
                 job["finished_at"] = time.time()
                 return
 
+        source_page_url = str(getattr(target_data, "source_page_url", "") or "").strip()
+        if source_page_url:
+            raw_hosts = os.getenv("INFOJOY_ALLOWED_PIPELINE_HOSTS", "").strip()
+            allowed_hosts = {h.strip().lower() for h in raw_hosts.split(",") if h.strip()} or None
+
+            def _on_pipe_progress(stages_snap, failed_stage):
+                with job_lock:
+                    job_status["pipeline_stages"] = stages_snap
+                    job_status["failed_stage"] = failed_stage
+                    if failed_stage is None:
+                        job_status["status"] = DownloadState.RESOLVING.value
+                        job_status["display_status"] = "Resolving"
+                _persist_job_snapshot(job)
+
+            pm = PipelineManager(
+                allowed_hosts=allowed_hosts,
+                resolve_dns=False,
+                url_validator=validate_safe_url,
+            )
+            pipe_res = pm.run(
+                source_page_url,
+                preferred_quality=str(getattr(target_data, "quality", "") or ""),
+                cancel_event=cancel_event,
+                on_progress=_on_pipe_progress,
+            )
+            with job_lock:
+                job_status["pipeline_stages"] = pipe_res.stages
+                job_status["failed_stage"] = pipe_res.failed_stage
+                job_status["movie_metadata"] = pipe_res.movie_metadata
+                job_status["reference_id"] = pipe_res.reference_id
+            if pipe_res.status == "cancelled":
+                cancel_event.set()
+                with job_lock:
+                    job_status.update({
+                        "status": DownloadState.CANCELLED.value,
+                        "running": False,
+                        "completed": False,
+                        "cancelled": True,
+                        "cancel_requested": False,
+                        "error_code": DownloadErrorCode.DOWNLOAD_CANCELLED.value,
+                        "error": None,
+                        "message": "Download cancelled",
+                        "eta": "00:00",
+                    })
+                    job["finished_at"] = time.time()
+                return
+            if pipe_res.status != "completed" or not pipe_res.resolved_media_url:
+                raise DownloadEngineError(
+                    DownloadErrorCode(pipe_res.error_code) if pipe_res.error_code in DownloadErrorCode._value2member_map_ else DownloadErrorCode.RESOURCE_UNAVAILABLE,
+                    pipe_res.error or "Failed to resolve authorized media URL.",
+                    failed_stage=pipe_res.failed_stage,
+                    source_url=source_page_url,
+                )
+            target_data.f_link = pipe_res.resolved_media_url
+            final_link = pipe_res.resolved_media_url
+        else:
+            with job_lock:
+                job_status["status"] = DownloadState.VALIDATING.value
+                job_status["display_status"] = "Validating"
+                job_status["message"] = "Validating media resource..."
+
+            MediaValidationEngine(
+                resolve_dns=False,
+                url_validator=validate_safe_url,
+            ).validate(final_link)
+
+        with job_lock:
+            if cancel_event.is_set() or job_status.get("cancel_requested", False):
+                cancel_event.set()
+                job_status.update({
+                    "status": DownloadState.CANCELLED.value,
+                    "running": False,
+                    "completed": False,
+                    "cancelled": True,
+                    "cancel_requested": False,
+                    "error_code": DownloadErrorCode.DOWNLOAD_CANCELLED.value,
+                    "error": None,
+                    "message": "Download cancelled",
+                    "eta": "00:00",
+                })
+                job["finished_at"] = time.time()
+                return
+            job_status["status"] = DownloadState.DOWNLOADING.value
+            job_status["display_status"] = "Downloading"
+
         downloader = MovieDownloader(target_data, owner_id=owner_id, job_id=job_id)
         with job_lock:
             if cancel_event.is_set() or job_status.get("cancel_requested", False):
@@ -2223,7 +2335,7 @@ def run_download(job_id: str, target_data):
                 _invalidate_files_cache()
             elif current_state not in ("error", "cancelled"):
                 job_status.update({
-                    "status": "error",
+                    "status": DownloadState.FAILED.value,
                     "running": False,
                     "completed": False,
                     "cancelled": False,
@@ -2237,14 +2349,29 @@ def run_download(job_id: str, target_data):
                 job_status.setdefault("expires_at", expires_iso)
             job["finished_at"] = time.time()
 
+    except DownloadEngineError as e:
+        logger.warning("Download job %s failed [%s]: %s", job_id, e.code.value, e.user_message)
+        with job_lock:
+            job_status["running"] = False
+            job_status.update({
+                "status": "failed",
+                "completed": False,
+                "cancelled": False,
+                "error_code": e.code.value,
+                "error": e.user_message,
+                "message": e.user_message,
+            })
+            job["finished_at"] = time.time()
     except Exception as e:
         logger.warning("Download job %s failed: %s", job_id, e)
         public_err = "Download failed due to a network or server error."
+        err_code = DownloadErrorCode.RESOURCE_UNAVAILABLE.value
         if isinstance(e, ValueError):
             # ValueError messages in MovieDownloader are safe user-facing messages
             public_err = str(e)
         elif isinstance(e, requests.exceptions.Timeout):
             public_err = "Connection to media server timed out."
+            err_code = DownloadErrorCode.NETWORK_TIMEOUT.value
         elif isinstance(e, requests.exceptions.ConnectionError):
             public_err = "Could not connect to media server."
         elif isinstance(e, requests.exceptions.HTTPError):
@@ -2257,15 +2384,17 @@ def run_download(job_id: str, target_data):
                     "completed": False,
                     "cancelled": True,
                     "cancel_requested": False,
+                    "error_code": DownloadErrorCode.DOWNLOAD_CANCELLED.value,
                     "error": None,
                     "message": "Download cancelled",
                     "eta": "00:00",
                 })
             else:
                 job_status.update({
-                    "status": "error",
+                    "status": DownloadState.FAILED.value,
                     "completed": False,
                     "cancelled": False,
+                    "error_code": err_code,
                     "error": public_err,
                     "message": public_err,
                 })
@@ -2296,7 +2425,7 @@ def _launch_download_job(owner_id: str, details_token: str, req_or_token_data):
     job_lock = Lock()
     job_status = _default_download_status(job_id=job_id)
     job_status.update({
-        "status": "starting",
+        "status": DownloadState.QUEUED.value,
         "display_status": "Processing",
         "running": True,
         "movie_name": req.content_title,

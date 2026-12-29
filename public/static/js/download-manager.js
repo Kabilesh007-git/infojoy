@@ -90,11 +90,11 @@
             .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     }
     function isActive(job) {
-        return ["queued", "connecting", "downloading", "cancelling", "finalizing", "paused"].indexOf(job.status) !== -1;
+        return ["queued", "resolving", "validating", "connecting", "downloading", "cancelling", "finalizing", "paused"].indexOf(job.status) !== -1;
     }
     function runningCount() {
         return jobs.filter(function (j) {
-            return j.status === "connecting" || j.status === "downloading" || j.status === "finalizing";
+            return ["resolving", "validating", "connecting", "downloading", "finalizing"].indexOf(j.status) !== -1;
         }).length;
     }
     function notify(job) {
@@ -111,7 +111,8 @@
 
     /* ---------- dock rendering ---------- */
     var STATE_LABELS = {
-        queued: "Queued", connecting: "Connecting", downloading: "Downloading",
+        queued: "Queued", resolving: "Resolving", validating: "Validating",
+        connecting: "Connecting", downloading: "Downloading",
         cancelling: "Cancelling", finalizing: "Finalizing",
         paused: "Paused", completed: "Completed", failed: "Failed", cancelled: "Cancelled"
     };
@@ -124,6 +125,8 @@
         }
         if (job.status === "downloading" || job.status === "connecting") {
             btn("pause", "Pause"); btn("cancel", "Cancel", "danger");
+        } else if (job.status === "resolving" || job.status === "validating") {
+            btn("cancel", "Cancel", "danger");
         } else if (job.status === "cancelling") {
             btns.push('<button type="button" class="dl-act danger" disabled>Cancelling…</button>');
         } else if (job.status === "finalizing") {
@@ -191,9 +194,27 @@
             '<span>ETA <b data-field="eta">' + (job.eta != null ? formatDuration(job.eta) : "—") + "</b></span>" +
             '<span>Elapsed <b data-field="elapsed">' + formatDuration(job.elapsed) + "</b></span>" +
             "</div>" +
+            pipelineStagesHtml(job) +
             (job.error ? '<p class="dl-job-error" role="alert">' + escapeHtml(job.error) + "</p>" : "") +
             actionsHtml(job) +
             "</article>";
+    }
+
+    function pipelineStagesHtml(job) {
+        var stages = Array.isArray(job.pipelineStages) ? job.pipelineStages : [];
+        if (!stages.length) return "";
+        var items = stages.map(function (st) {
+            var state = String(st.status || "queued").toLowerCase();
+            var label = escapeHtml(st.name || ("Stage " + st.stage));
+            var err = st.error ? ' <span class="dl-stage-err">— ' + escapeHtml(st.error) + "</span>" : "";
+            return '<li class="dl-stage dl-stage-' + escapeHtml(state) + '">' +
+                '<span class="dl-stage-dot" aria-hidden="true"></span>' +
+                '<span class="dl-stage-name">' + st.stage + ". " + label + "</span>" +
+                '<span class="dl-stage-state">' + escapeHtml(state) + "</span>" +
+                err +
+                "</li>";
+        }).join("");
+        return '<ul class="dl-pipeline-stages" aria-label="Pipeline status">' + items + "</ul>";
     }
 
     function render() {
@@ -498,6 +519,20 @@
         job.modeLabel = data.mode || "Turbo (this device)";
         if (data.content_type) job.contentType = data.content_type;
         if (data.content_id) job.contentId = data.content_id;
+        if (Array.isArray(data.pipeline_stages)) {
+            job.pipelineStages = data.pipeline_stages;
+            var hostEl = document.getElementById("dl-job-" + job.id);
+            if (hostEl) {
+                var listNode = hostEl.querySelector(".dl-pipeline-stages");
+                var html = pipelineStagesHtml(job);
+                if (listNode && html) {
+                    listNode.outerHTML = html;
+                } else if (!listNode && html) {
+                    render();
+                }
+            }
+        }
+        if (data.failed_stage != null) job.failedStage = data.failed_stage;
         var etaParts = String(data.eta || "").split(":").map(Number);
         job.eta = etaParts.length && etaParts.every(isFinite)
             ? etaParts.reduce(function (acc, n) { return acc * 60 + n; }, 0) : null;
@@ -525,8 +560,28 @@
             if (job.status !== "finalizing") setStatus(job, "finalizing", ""); else tick(job);
             return "active";
         }
+        if (status === "queued" || status === "starting") {
+            if (job.status !== "queued") setStatus(job, "queued", ""); else tick(job);
+            return "active";
+        }
+        if (status === "resolving") {
+            if (job.status !== "resolving") setStatus(job, "resolving", ""); else tick(job);
+            return "active";
+        }
+        if (status === "validating") {
+            if (job.status !== "validating") setStatus(job, "validating", ""); else tick(job);
+            return "active";
+        }
+        if (status === "paused") {
+            if (job.status !== "paused") setStatus(job, "paused", ""); else tick(job);
+            return "done";
+        }
         if (status === "error" || status === "failed" || status === "expired") {
-            setStatus(job, "failed", data.error || data.message || "Download failed.");
+            var errMsg = data.error || data.message || "Download failed.";
+            if (data.error_code) {
+                job.errorCode = String(data.error_code);
+            }
+            setStatus(job, "failed", errMsg);
             return "done";
         }
         if (job.status !== "downloading") setStatus(job, "downloading", ""); else tick(job);
@@ -534,7 +589,7 @@
     }
     async function pollLocal(job, expectedGen) {
         if (expectedGen !== undefined && expectedGen !== job.pollGen) return;
-        if (["downloading", "connecting", "cancelling", "finalizing"].indexOf(job.status) === -1) return;
+        if (["queued", "resolving", "validating", "downloading", "connecting", "cancelling", "finalizing"].indexOf(job.status) === -1) return;
         var myGen = expectedGen !== undefined ? expectedGen : job.pollGen;
         try {
             var url = "/download_status" + (job.serverJobId

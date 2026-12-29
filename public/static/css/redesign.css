@@ -19,9 +19,9 @@
   --accent-emerald: #10B981;
   --accent-rose: #F43F5E;
 
-  --text-primary: #FFFFFF;
-  --text-secondary: #A7B0C0;
-  --text-muted: #7C879B;
+  --text-primary: #F8FAFC;
+  --text-secondary: #94A3B8;
+  --text-muted: #94A3B8;
 
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-bright: rgba(255, 255, 255, 0.16);
@@ -1116,6 +1116,13 @@ h1, h2, h3, h4, .logo, .visual-logo {
 .movie-page .content {
   min-height: auto;
   padding-bottom: 32px;
+}
+
+.movie-page .poster {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
 }
 
 .movie-page .catalog-container,
