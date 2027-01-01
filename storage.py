@@ -14,6 +14,7 @@ Backends:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from datetime import datetime, timezone
@@ -36,6 +37,15 @@ def _format_size(size_bytes: int) -> str:
     if size_bytes >= 1024 ** 3:
         return f"{size_bytes / (1024 ** 3):.2f} GB"
     return f"{size_bytes / (1024 ** 2):.2f} MB"
+
+
+def owner_storage_tag(owner_id: str) -> str:
+    """Return a deterministic, filesystem-safe folder tag for an owner ID."""
+    clean = str(owner_id or "").strip()
+    if not clean:
+        return ""
+    digest = hashlib.sha256(clean.encode("utf-8")).hexdigest()[:16]
+    return f"u_{digest}"
 
 
 def is_safe_filename(filename: str) -> tuple[bool, str]:
@@ -63,19 +73,19 @@ class BaseStorageBackend:
     def location_label(self) -> str:
         return "Unavailable"
 
-    def exists(self, filename: str) -> bool:
+    def exists(self, filename: str, *, owner_id: str = "") -> bool:
         return False
 
-    def resolve_local_path(self, filename: str) -> Optional[str]:
+    def resolve_local_path(self, filename: str, *, owner_id: str = "") -> Optional[str]:
         return None
 
-    def list_files(self) -> list[dict]:
+    def list_files(self, *, owner_id: str = "") -> list[dict]:
         return []
 
-    def delete(self, filename: str) -> tuple[bool, int, str]:
+    def delete(self, filename: str, *, owner_id: str = "") -> tuple[bool, int, str]:
         return False, 503, "Storage backend does not support deleting files."
 
-    def get_download_url(self, filename: str, *, expires_in: int = 3600) -> Optional[str]:
+    def get_download_url(self, filename: str, *, owner_id: str = "", expires_in: int = 3600) -> Optional[str]:
         return None
 
     def health(self) -> dict:
@@ -93,21 +103,28 @@ class LocalDiskStorage(BaseStorageBackend):
     backend_name = "local"
     persistent = True
 
-    def _folder(self) -> Optional[str]:
+    def _folder(self, owner_id: str = "") -> Optional[str]:
         try:
-            return os.path.realpath(get_download_folder())
+            base = os.path.realpath(get_download_folder())
         except (OSError, PermissionError):
             return None
+        tag = owner_storage_tag(owner_id)
+        if not tag:
+            return base
+        scoped = os.path.realpath(os.path.join(base, tag))
+        if not scoped.startswith(base + os.sep):
+            return None
+        return scoped
 
     def location_label(self) -> str:
         folder = self._folder()
         return folder if folder else "Unavailable"
 
-    def resolve_local_path(self, filename: str) -> Optional[str]:
+    def resolve_local_path(self, filename: str, *, owner_id: str = "") -> Optional[str]:
         ok, safe = is_safe_filename(filename)
         if not ok:
             return None
-        folder = self._folder()
+        folder = self._folder(owner_id)
         if not folder:
             return None
         full_path = os.path.realpath(os.path.join(folder, safe))
@@ -115,13 +132,13 @@ class LocalDiskStorage(BaseStorageBackend):
             return None
         return full_path
 
-    def exists(self, filename: str) -> bool:
-        path = self.resolve_local_path(filename)
+    def exists(self, filename: str, *, owner_id: str = "") -> bool:
+        path = self.resolve_local_path(filename, owner_id=owner_id)
         return bool(path and os.path.isfile(path))
 
-    def list_files(self) -> list[dict]:
-        folder = self._folder()
-        if not folder:
+    def list_files(self, *, owner_id: str = "") -> list[dict]:
+        folder = self._folder(owner_id)
+        if not folder or not os.path.isdir(folder):
             return []
         items = []
         try:
@@ -148,11 +165,11 @@ class LocalDiskStorage(BaseStorageBackend):
             pass
         return items
 
-    def delete(self, filename: str) -> tuple[bool, int, str]:
+    def delete(self, filename: str, *, owner_id: str = "") -> tuple[bool, int, str]:
         ok, safe = is_safe_filename(filename)
         if not ok:
             return False, 400, "Invalid filename."
-        full_path = self.resolve_local_path(safe)
+        full_path = self.resolve_local_path(safe, owner_id=owner_id)
         if not full_path:
             return False, 400, "Invalid file path."
         if not os.path.isfile(full_path):
@@ -189,7 +206,7 @@ class EphemeralCloudStorage(BaseStorageBackend):
     def location_label(self) -> str:
         return "Cloud (Browser Delivery — No Persistent Server Storage)"
 
-    def delete(self, filename: str) -> tuple[bool, int, str]:
+    def delete(self, filename: str, *, owner_id: str = "") -> tuple[bool, int, str]:
         return False, 503, "Persistent cloud storage is not configured on this deployment."
 
     def health(self) -> dict:
@@ -221,29 +238,36 @@ class S3CompatibleStorage(BaseStorageBackend):
             aws_secret_access_key=secret_key,
         )
 
-    def _key(self, filename: str) -> str:
+    def _key(self, filename: str, owner_id: str = "") -> str:
+        tag = owner_storage_tag(owner_id)
+        if tag:
+            return f"{self._prefix}{tag}/{filename}"
         return f"{self._prefix}{filename}"
 
     def location_label(self) -> str:
         return f"Object Storage ({self._bucket})"
 
-    def exists(self, filename: str) -> bool:
+    def exists(self, filename: str, *, owner_id: str = "") -> bool:
         ok, safe = is_safe_filename(filename)
         if not ok:
             return False
         try:
-            self._client.head_object(Bucket=self._bucket, Key=self._key(safe))
+            self._client.head_object(Bucket=self._bucket, Key=self._key(safe, owner_id))
             return True
         except Exception:
             return False
 
-    def list_files(self) -> list[dict]:
+    def list_files(self, *, owner_id: str = "") -> list[dict]:
         items = []
+        tag = owner_storage_tag(owner_id)
+        list_prefix = f"{self._prefix}{tag}/" if tag else self._prefix
         try:
-            resp = self._client.list_objects_v2(Bucket=self._bucket, Prefix=self._prefix)
+            resp = self._client.list_objects_v2(Bucket=self._bucket, Prefix=list_prefix)
             for obj in resp.get("Contents", []) or []:
                 key = obj.get("Key", "")
-                name = key[len(self._prefix):] if self._prefix and key.startswith(self._prefix) else key
+                name = key[len(list_prefix):] if list_prefix and key.startswith(list_prefix) else key
+                if "/" in name:
+                    continue
                 ok, safe = is_safe_filename(name)
                 if not ok:
                     continue
@@ -264,18 +288,18 @@ class S3CompatibleStorage(BaseStorageBackend):
             logger.warning("S3 list_objects_v2 failed: %s", exc)
         return items
 
-    def delete(self, filename: str) -> tuple[bool, int, str]:
+    def delete(self, filename: str, *, owner_id: str = "") -> tuple[bool, int, str]:
         ok, safe = is_safe_filename(filename)
         if not ok:
             return False, 400, "Invalid filename."
         try:
-            self._client.delete_object(Bucket=self._bucket, Key=self._key(safe))
+            self._client.delete_object(Bucket=self._bucket, Key=self._key(safe, owner_id))
             return True, 200, "File deleted."
         except Exception as exc:
             logger.warning("S3 delete_object failed for '%s': %s", safe, exc)
             return False, 500, "Could not delete file from object storage."
 
-    def get_download_url(self, filename: str, *, expires_in: int = 3600) -> Optional[str]:
+    def get_download_url(self, filename: str, *, owner_id: str = "", expires_in: int = 3600) -> Optional[str]:
         ok, safe = is_safe_filename(filename)
         if not ok:
             return None
@@ -284,7 +308,7 @@ class S3CompatibleStorage(BaseStorageBackend):
                 "get_object",
                 Params={
                     "Bucket": self._bucket,
-                    "Key": self._key(safe),
+                    "Key": self._key(safe, owner_id),
                     "ResponseContentDisposition": f'attachment; filename="{safe}"',
                 },
                 ExpiresIn=max(60, min(86400, int(expires_in))),

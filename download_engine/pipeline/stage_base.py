@@ -14,9 +14,18 @@ from urllib.parse import urljoin, urlparse
 import requests
 
 from download_engine.errors import DownloadEngineError, DownloadErrorCode
+from logging_utils import (
+    get_logger,
+    log_error,
+    log_event,
+    log_http_request,
+    log_http_response,
+    log_redirect,
+    sanitize_url_for_log,
+)
 from security import validate_safe_url
 
-logger = logging.getLogger("infojoy.pipeline")
+logger = get_logger("infojoy.pipeline")
 
 UrlValidator = Callable[..., tuple[bool, str | None]]
 
@@ -222,6 +231,9 @@ class PipelineStage:
                     source_url=url,
                 )
             self._validate_url(current, origin_url=url, is_redirect=(hop > 0))
+            stage_tag = f"STAGE {self.stage_number}"
+            log_http_request(logger, "GET", current)
+            t_req = time.perf_counter()
             try:
                 resp = self._session.get(
                     current,
@@ -231,23 +243,30 @@ class PipelineStage:
                     headers={"User-Agent": "INFOJOY-Pipeline/2.0"},
                 )
             except requests.Timeout as exc:
-                raise DownloadEngineError(
+                err = DownloadEngineError(
                     DownloadErrorCode.NETWORK_TIMEOUT,
                     f"Timed out during stage {self.stage_number}.",
                     http_status=504,
                     failed_stage=self.stage_number,
                     source_url=url,
                     resource_url=current,
-                ) from exc
+                )
+                log_error(logger, "PIPELINE", stage_tag, exc, message="HTTP timeout", url=current)
+                raise err from exc
             except requests.RequestException as exc:
-                raise DownloadEngineError(
+                err = DownloadEngineError(
                     DownloadErrorCode.RESOURCE_UNAVAILABLE,
                     f"Failed to reach page during stage {self.stage_number}: {exc}",
                     http_status=502,
                     failed_stage=self.stage_number,
                     source_url=url,
                     resource_url=current,
-                ) from exc
+                )
+                log_error(logger, "PIPELINE", stage_tag, exc, message="HTTP request failed", url=current)
+                raise err from exc
+
+            elapsed_ms = (time.perf_counter() - t_req) * 1000.0
+            log_http_response(logger, "GET", current, resp.status_code, elapsed_ms=elapsed_ms, final_url=getattr(resp, "url", None))
 
             if resp.is_redirect or (300 <= resp.status_code < 400 and resp.headers.get("Location")):
                 location = resp.headers.get("Location", "").strip()
@@ -262,6 +281,7 @@ class PipelineStage:
                         resource_url=current,
                     )
                 next_url = urljoin(current, location)
+                log_redirect(logger, current, next_url, resp.status_code, hop=hop + 1)
                 self._validate_url(next_url, origin_url=url, is_redirect=True)
                 current = next_url
                 continue
@@ -326,10 +346,46 @@ class PipelineStage:
         context: dict[str, Any] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> StageResult:
+        stage_tag = f"STAGE {self.stage_number}"
+        is_priv = self.stage_number >= 4
+        log_event(
+            logger,
+            logging.INFO,
+            "PIPELINE",
+            stage_tag,
+            "Starting %s | source_url=%s",
+            self.stage_name,
+            sanitize_url_for_log(input_url, is_private_download=is_priv),
+        )
         t0 = time.perf_counter()
-        result = self.execute(input_url, context={} if context is None else context, cancel_event=cancel_event)
-        result.duration_ms = (time.perf_counter() - t0) * 1000.0
-        return result
+        try:
+            result = self.execute(input_url, context={} if context is None else context, cancel_event=cancel_event)
+            result.duration_ms = (time.perf_counter() - t0) * 1000.0
+            log_event(
+                logger,
+                logging.INFO,
+                "PIPELINE",
+                stage_tag,
+                "Completed %s | status=%s | time=%.1fms | final_url=%s | next=%s",
+                self.stage_name,
+                result.status,
+                result.duration_ms,
+                sanitize_url_for_log(result.final_url, is_private_download=is_priv),
+                sanitize_url_for_log(result.next_resource, is_private_download=is_priv),
+            )
+            return result
+        except Exception as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            log_error(
+                logger,
+                "PIPELINE",
+                stage_tag,
+                exc,
+                message=f"{self.stage_name} failed after {elapsed_ms:.1f}ms",
+                url=input_url,
+                is_private=is_priv,
+            )
+            raise
 
     def execute(
         self,

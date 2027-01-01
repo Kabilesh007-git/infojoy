@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#070910">
+    <meta name="theme-color" content="#08090C">
     <title>INFOJOY — Select Quality | {{ movie }}</title>
     <meta name="description" content="Choose your preferred resolution and edition for {{ movie }} on INFOJOY — Infinity of Joy.">
     <meta name="robots" content="noindex, nofollow">
@@ -12,12 +12,13 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
 
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=76">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style1.css') }}?v=76">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=76">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style1.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/infojoy-platform.css') }}?v=81">
 </head>
 
 <body>
@@ -105,9 +106,9 @@
     </main>
 
     {% include "_download_dock.html" %}
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=76" defer></script>
-    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=76" defer></script>
-    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=76" defer></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=80" defer></script>
+    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=80" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=80" defer></script>
     <script>
         (function () {
             const movieBox = document.getElementById("movie");

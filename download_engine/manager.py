@@ -24,8 +24,19 @@ import requests
 from download_engine.errors import DownloadEngineError, DownloadErrorCode
 from download_engine.media_validator import MediaValidationEngine, MediaValidationResult
 from download_engine.states import DownloadState, DownloadStateMachine
+from logging_utils import (
+    format_bytes,
+    format_eta,
+    get_logger,
+    get_progress_log_interval,
+    log_error,
+    log_event,
+    log_http_request,
+    log_http_response,
+    sanitize_url_for_log,
+)
 
-logger = logging.getLogger("infojoy.download_manager")
+logger = get_logger("infojoy.download_manager")
 
 
 @dataclass
@@ -139,6 +150,17 @@ class DownloadManager:
                 quality=quality,
             )
             self._jobs[job.job_id] = job
+            log_event(
+                logger,
+                logging.INFO,
+                "DOWNLOADER",
+                "MANAGER",
+                "Job queued | job_id=%s | movie=%s | quality=%s | source=%s",
+                job.job_id[:8],
+                job.title or "Unknown",
+                job.quality or "Unknown",
+                sanitize_url_for_log(job.url, is_private_download=True),
+            )
 
         if background:
             t = threading.Thread(
@@ -219,13 +241,42 @@ class DownloadManager:
                 job.state_machine.transition(DownloadState.COMPLETED)
                 job.finished_at = time.time()
             self._notify(job)
+            log_event(
+                logger,
+                logging.INFO,
+                "DOWNLOADER",
+                "COMPLETED",
+                "Download completed | job_id=%s | movie=%s | quality=%s | downloaded=%s | total=%s",
+                job.job_id[:8],
+                job.title or "Unknown",
+                job.quality or "Unknown",
+                format_bytes(job.downloaded_bytes),
+                format_bytes(job.total_bytes),
+            )
 
         except DownloadEngineError as exc:
             self._cleanup_temp(job)
+            log_error(
+                logger,
+                "DOWNLOADER",
+                "ERROR",
+                exc,
+                message=f"Download failed [{exc.code.value}] for movie={job.title or 'Unknown'}",
+                url=job.url,
+                is_private=True,
+            )
             self._mark_failed(job, exc.code, exc.user_message)
         except Exception as exc:
             self._cleanup_temp(job)
-            logger.exception("Unexpected error in download job %s", job.job_id)
+            log_error(
+                logger,
+                "DOWNLOADER",
+                "ERROR",
+                exc,
+                message=f"Unexpected error in download job {job.job_id[:8]}",
+                url=job.url,
+                is_private=True,
+            )
             self._mark_failed(job, DownloadErrorCode.RESOURCE_UNAVAILABLE, str(exc))
 
     def _stream_to_disk(self, job: DownloadJob, validation: MediaValidationResult) -> None:
@@ -234,11 +285,20 @@ class DownloadManager:
         start_time = time.monotonic()
 
         try:
+            log_http_request(logger, "GET", validation.final_url, is_private=True)
             resp = self._session.get(
                 validation.final_url,
                 stream=True,
                 timeout=self.DEFAULT_TIMEOUT,
                 headers={"User-Agent": "INFOJOY-Downloader/2.0"},
+            )
+            log_http_response(
+                logger,
+                "GET",
+                validation.final_url,
+                resp.status_code,
+                final_url=getattr(resp, "url", None),
+                is_private=True,
             )
         except requests.Timeout as exc:
             raise DownloadEngineError(
@@ -261,6 +321,8 @@ class DownloadManager:
                     http_status=502,
                 )
 
+            progress_interval = get_progress_log_interval()
+            last_progress_log = start_time
             with open(temp_path, "wb") as fh:
                 for chunk in resp.iter_content(chunk_size=self.CHUNK_SIZE):
                     if job.cancel_event.is_set():
@@ -268,7 +330,8 @@ class DownloadManager:
                     if not chunk:
                         continue
                     fh.write(chunk)
-                    elapsed = max(0.001, time.monotonic() - start_time)
+                    now_mono = time.monotonic()
+                    elapsed = max(0.001, now_mono - start_time)
                     with job.lock:
                         job.downloaded_bytes += len(chunk)
                         job.speed_bps = job.downloaded_bytes / elapsed
@@ -278,6 +341,27 @@ class DownloadManager:
                             job.percentage = min(99.9, round(pct, 2))
                             remaining = max(0, job.total_bytes - job.downloaded_bytes)
                             job.eta_seconds = int(remaining / job.speed_bps) if job.speed_bps > 0 else None
+                        snap_dl = job.downloaded_bytes
+                        snap_tot = job.total_bytes
+                        snap_pct = job.percentage
+                        snap_spd = job.speed_bps
+                        snap_eta = job.eta_seconds
+                    if (now_mono - last_progress_log) >= progress_interval:
+                        last_progress_log = now_mono
+                        log_event(
+                            logger,
+                            logging.INFO,
+                            "DOWNLOADER",
+                            "PROGRESS",
+                            "Movie=%s | Quality=%s | Status=downloading | %.1f%% | %s / %s | Speed=%s/s | ETA=%s",
+                            job.title or "Unknown",
+                            job.quality or "Unknown",
+                            snap_pct,
+                            format_bytes(snap_dl),
+                            format_bytes(snap_tot) if snap_tot > 0 else "Unknown",
+                            format_bytes(snap_spd),
+                            format_eta(snap_eta),
+                        )
         except OSError as exc:
             raise DownloadEngineError(
                 DownloadErrorCode.STORAGE_ERROR,
@@ -338,6 +422,17 @@ class DownloadManager:
             job.eta_seconds = None
             job.finished_at = time.time()
         self._notify(job)
+        log_event(
+            logger,
+            logging.INFO,
+            "DOWNLOADER",
+            "CANCELLED",
+            "Download cancelled | job_id=%s | movie=%s | quality=%s | downloaded=%s",
+            job.job_id[:8],
+            job.title or "Unknown",
+            job.quality or "Unknown",
+            format_bytes(job.downloaded_bytes),
+        )
 
     def _mark_failed(self, job: DownloadJob, code: DownloadErrorCode, message: str) -> None:
         with job.lock:

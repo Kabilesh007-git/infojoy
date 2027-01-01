@@ -9,7 +9,18 @@ import time
 from collections import OrderedDict
 from urllib.parse import urljoin, urlparse
 
+from requests import Response
 import requests
+
+from logging_utils import (
+    get_logger,
+    log_error,
+    log_http_request,
+    log_http_response,
+    log_redirect,
+)
+
+_sec_logger = get_logger("infojoy.security")
 
 _BLOCKED_HOSTNAMES = frozenset({
     "localhost",
@@ -202,7 +213,7 @@ def safe_session_request(
     current_url = assert_safe_url(url)
     current_method = method.upper()
 
-    for _ in range(max_redirects + 1):
+    for hop in range(max_redirects + 1):
         if cancel_check and cancel_check():
             raise requests.RequestException("Request cancelled")
 
@@ -210,13 +221,33 @@ def safe_session_request(
         if headers_factory is not None:
             req_kwargs["headers"] = headers_factory(current_url)
 
-        resp = session.request(current_method, current_url, **req_kwargs)
+        log_http_request(_sec_logger, current_method, current_url, is_private=True)
+        t_req = time.perf_counter()
+        try:
+            resp = session.request(current_method, current_url, **req_kwargs)
+        except requests.RequestException as exc:
+            log_error(_sec_logger, "HTTP", "REQUEST", exc, message=f"{current_method} failed", url=current_url, is_private=True)
+            raise
+
+        elapsed_ms = (time.perf_counter() - t_req) * 1000.0
+        log_http_response(
+            _sec_logger,
+            current_method,
+            current_url,
+            resp.status_code,
+            elapsed_ms=elapsed_ms,
+            final_url=getattr(resp, "url", None),
+            is_private=True,
+        )
         if resp.status_code in _REDIRECT_STATUSES:
             location = resp.headers.get("Location")
             resp.close()
             if not location:
-                raise requests.HTTPError(f"Redirect ({resp.status_code}) missing Location header")
+                err = requests.HTTPError(f"Redirect ({resp.status_code}) missing Location header")
+                log_error(_sec_logger, "HTTP", "REDIRECT", err, url=current_url, is_private=True)
+                raise err
             next_url = urljoin(current_url, location.strip())
+            log_redirect(_sec_logger, current_url, next_url, resp.status_code, hop=hop + 1, is_private=True)
             current_url = assert_safe_url(next_url)
             if resp.status_code in (301, 302, 303) and current_method not in ("GET", "HEAD"):
                 current_method = "GET"
@@ -224,4 +255,6 @@ def safe_session_request(
 
         return resp
 
-    raise requests.TooManyRedirects(f"Exceeded {max_redirects} redirects")
+    err = requests.TooManyRedirects(f"Exceeded {max_redirects} redirects")
+    log_error(_sec_logger, "HTTP", "REDIRECT", err, url=current_url, is_private=True)
+    raise err

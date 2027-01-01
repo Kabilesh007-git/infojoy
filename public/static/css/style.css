@@ -124,7 +124,7 @@
     z-index: 40;
     padding: 8px;
     border-radius: 14px;
-    background: #1a1a1a;
+    background: #121720;
     border: 1px solid var(--border-bright);
     box-shadow: var(--shadow-lg);
     display: flex;
@@ -163,7 +163,7 @@
     border-radius: 6px;
     object-fit: cover;
     flex-shrink: 0;
-    background: #0d0d0d;
+    background: #08090C;
 }
 
 .suggestion-thumb-fallback {
@@ -578,7 +578,7 @@
     background: rgba(5, 6, 11, 0.85);
     backdrop-filter: blur(8px);
     border: 1px solid rgba(255, 255, 255, 0.14);
-    color: var(--accent-gold);
+    color: var(--accent-primary);
     font-size: 12px;
     font-weight: 700;
 }

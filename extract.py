@@ -11,7 +11,9 @@ import requests
 from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 
-logger = logging.getLogger("infojoy.tmdb")
+from logging_utils import get_logger, log_error, log_event, log_extracted_url, log_http_request, log_http_response
+
+logger = get_logger("infojoy.tmdb")
 
 # Use lxml when available (5-10x faster than stdlib html.parser)
 try:
@@ -135,16 +137,39 @@ class ExtractBG:
     def get_page(self, url):
         for attempt in range(2):
             try:
+                log_http_request(logger, "GET", url, module_tag="METADATA", stage_tag="TMDB", level=logging.DEBUG)
+                t_req = time.perf_counter()
                 response = self.session.get(url, timeout=(3.5, 6.0))
+                log_http_response(
+                    logger,
+                    "GET",
+                    url,
+                    response.status_code,
+                    elapsed_ms=(time.perf_counter() - t_req) * 1000.0,
+                    final_url=getattr(response, "url", None),
+                    module_tag="METADATA",
+                    stage_tag="TMDB",
+                    level=logging.DEBUG,
+                )
                 if response.status_code == 200:
                     return response.text
 
                 # Retry once with curl UA if TMDB gateway challenges
                 if response.status_code == 403:
+                    log_http_request(logger, "GET", url, module_tag="METADATA", stage_tag="TMDB_RETRY", level=logging.DEBUG)
                     retry = self.session.get(
                         url,
                         headers={"User-Agent": "curl/8.7.1", "Accept": "*/*"},
                         timeout=(3.5, 6.0),
+                    )
+                    log_http_response(
+                        logger,
+                        "GET",
+                        url,
+                        retry.status_code,
+                        module_tag="METADATA",
+                        stage_tag="TMDB_RETRY",
+                        level=logging.DEBUG,
                     )
                     if retry.status_code == 200:
                         return retry.text
@@ -155,13 +180,13 @@ class ExtractBG:
                     time.sleep(0.3)
                     continue
 
-                logger.debug("TMDB request failed: %s", response.status_code)
+                log_event(logger, logging.DEBUG, "METADATA", "TMDB", "TMDB request failed: status=%s", response.status_code)
                 return None
             except requests.RequestException as error:
                 if attempt == 0:
                     time.sleep(0.25)
                     continue
-                logger.debug("TMDB connection error: %s", error)
+                log_error(logger, "METADATA", "TMDB", error, message="TMDB connection error", url=url, level=logging.DEBUG)
                 return None
         return None
 
@@ -334,10 +359,11 @@ class ExtractBG:
 
         selected = self._select_card(parsed_cards, self.year)
         if not selected:
-            logger.debug("Matching movie not found on TMDB: %s", self.movie_name)
+            log_event(logger, logging.DEBUG, "METADATA", "TMDB", "Matching movie not found on TMDB: %s", self.movie_name)
             return False
 
         self.movie_url = urljoin(self.base_url, selected["href"])
+        log_extracted_url(logger, "TMDB", "tmdb_movie_url", self.movie_url, module_tag="METADATA")
         self._card_poster = selected["poster"]
         if selected.get("overview"):
             self.info["Overview"] = selected["overview"]
@@ -350,6 +376,18 @@ class ExtractBG:
             self.poster = self._card_poster
 
         ok = bool(self.poster or self.bg_poster)
+        log_event(
+            logger,
+            logging.INFO,
+            "METADATA",
+            "MOVIE_META",
+            "TMDB resolve | movie=%r | year=%s | found=%s | poster=%s | backdrop=%s",
+            self.movie_name,
+            self.year or "Unknown",
+            ok,
+            bool(self.poster),
+            bool(self.bg_poster),
+        )
         if ok:
             _cache_set(_TMDB_RESULT_CACHE, result_key, {
                 "movie_url": self.movie_url,

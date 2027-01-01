@@ -24,6 +24,22 @@
             <button type="button" class="cinema-modal-close" data-close-drawer aria-label="Close Profile">&times;</button>
         </div>
         <div class="drawer-body">
+            <!-- ISOLATED RANDOM USER ID CARD -->
+            <div id="sessionIdentityCard" style="background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 14px; padding: 14px 16px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                    <span style="font-size:12px; color:var(--text-secondary); font-weight:600;">Individual Session ID</span>
+                    <span style="font-size:11px; color:var(--accent-emerald); font-weight:600;">Locked &amp; Isolated</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <code id="modalSessionIdFull" data-session-full-id style="flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--font-mono); font-size:12px; color:var(--accent-secondary); background:var(--bg-main); padding:7px 10px; border-radius:8px; border:1px solid var(--border-subtle);">Generating...</code>
+                    <button type="button" id="copySessionIdBtn" class="secondary-button" style="min-height:32px; padding:4px 10px; font-size:12px;">Copy</button>
+                    <button type="button" id="rotateSessionIdBtn" class="secondary-button" style="min-height:32px; padding:4px 10px; font-size:12px;" title="Create a fresh isolated random ID">New ID</button>
+                </div>
+                <p style="font-size:11px; color:var(--text-muted); margin-top:8px; line-height:1.4;">
+                    Storage Hash: <code data-session-hashed-tag style="color:var(--accent-primary);">u_...</code> &bull; All downloads, watermark jobs, and saved items stay strictly isolated inside this hashed ID and never mix with other users.
+                </p>
+            </div>
+
             <!-- AUTH PANEL (Shown when signed out) -->
             <div id="authSection" style="background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: 14px; padding: 16px;">
                 <div style="display:flex; gap:8px; margin-bottom:14px;">
@@ -93,3 +109,29 @@
             <div class="trailer-frame-wrap" id="trailerFrameWrap"></div>
         </div>
     </div>
+
+    <!-- PREMIUM SHARE POPUP -->
+    <div class="cinema-modal" id="shareModal" role="dialog" aria-modal="true" aria-labelledby="shareModalTitle" hidden>
+        <div class="share-modal-dialog">
+            <div class="cinema-modal-head">
+                <h3 id="shareModalTitle" style="font-size: 16px;">Share Title</h3>
+                <button type="button" class="cinema-modal-close" id="closeShareModal" aria-label="Close share modal">&times;</button>
+            </div>
+            <div class="share-preview-row">
+                <img id="sharePreviewPoster" class="share-preview-poster" src="/static/images/favicon.svg" alt="Movie poster">
+                <div class="share-preview-meta">
+                    <h4 id="sharePreviewTitle">INFOJOY Title</h4>
+                    <p id="sharePreviewDetails">Official INFOJOY cinema page</p>
+                </div>
+            </div>
+            <div class="share-url-box">
+                <input type="text" id="shareUrlInput" class="share-url-input" readonly aria-label="Shareable movie URL">
+            </div>
+            <div class="share-actions-grid">
+                <button type="button" id="shareModalCopyBtn" class="primary-button" style="min-height:40px; font-size:13px;">Copy Link</button>
+                <button type="button" id="shareModalNativeBtn" class="secondary-button" style="min-height:40px; font-size:13px;">Share</button>
+                <a id="shareModalOpenBtn" href="/" class="secondary-button" style="min-height:40px; font-size:13px;">Open Link</a>
+            </div>
+        </div>
+    </div>
+    <div id="infojoyShareToast" class="share-toast" role="status" aria-live="polite"></div>

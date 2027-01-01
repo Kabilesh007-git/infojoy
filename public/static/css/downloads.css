@@ -489,8 +489,8 @@
     margin-bottom: 22px;
     padding: 12px 16px;
     border-radius: 12px;
-    background: rgba(245, 196, 81, 0.1);
-    border: 1px solid rgba(245, 196, 81, 0.32);
+    background: rgba(67, 136, 255, 0.1);
+    border: 1px solid rgba(67, 136, 255, 0.32);
     color: #fde68a;
     font-size: 13px;
     line-height: 1.5;
@@ -506,7 +506,7 @@
 .dl-stat-card {
     padding: 16px 18px;
     border-radius: 14px;
-    background: #1a1a1a;
+    background: #121720;
     border: 1px solid var(--border-subtle);
     display: flex;
     flex-direction: column;
@@ -545,7 +545,7 @@
     gap: 10px;
     padding: 10px 14px;
     border-radius: 12px;
-    background: #1a1a1a;
+    background: #121720;
     border: 1px solid var(--border-subtle);
 }
 
@@ -575,7 +575,7 @@
     padding: 7px 13px;
     border-radius: 999px;
     border: 1px solid var(--border-subtle);
-    background: #1a1a1a;
+    background: #121720;
     color: var(--text-secondary);
     font-size: 12px;
     font-weight: 600;
@@ -612,7 +612,7 @@
 
 .availability-pill.is-missing,
 .storage-pill.is-ephemeral {
-    background: rgba(245, 196, 81, 0.16);
+    background: rgba(67, 136, 255, 0.16);
     color: #fde68a;
 }
 
@@ -620,7 +620,7 @@
     margin-top: 14px;
     padding: 20px;
     border-radius: 14px;
-    background: #1a1a1a;
+    background: #121720;
     border: 1px solid var(--border-subtle);
     color: var(--text-muted);
     text-align: center;

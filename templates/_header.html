@@ -35,6 +35,7 @@
                 </div>
                 <a href="/search" class="nav-optional {% if active_page == 'search' %}nav-active{% endif %}">Search</a>
                 <a href="/watchlist" class="nav-optional {% if active_page == 'watchlist' %}nav-active{% endif %}">Watchlist</a>
+                <a href="/watermark" class="nav-optional {% if active_page == 'watermark' %}nav-active{% endif %}">Watermark</a>
             </div>
 
             <div class="nav-actions">
@@ -109,6 +110,11 @@
                     </svg>
                 </button>
 
+                <span class="session-id-pill" id="headerSessionIdPill" title="Your isolated random workspace ID">
+                    <span class="session-id-dot" aria-hidden="true"></span>
+                    <code data-session-short-id>ID: ...</code>
+                </span>
+
                 <button type="button" class="menu-button" id="menuButton" aria-label="Open menu" aria-expanded="false" aria-controls="sideMenu">
                     <span></span>
                     <span></span>
@@ -143,6 +149,7 @@
             <a href="/watchlist">My Watchlist</a>
             <a href="/profile">My Profile</a>
             <a href="/downloads">Library &amp; Downloads</a>
+            <a href="/watermark">Watermark Studio</a>
             <a href="/features">Features</a>
             <a href="/about">About INFOJOY</a>
         </div>
@@ -154,3 +161,4 @@
     </aside>
 
     {% include "_modals.html" %}
+    <script src="{{ url_for('static', filename='js/3d-cinema.js') }}?v=80" defer></script>

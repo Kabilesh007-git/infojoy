@@ -5,10 +5,50 @@
     const WATCHLIST_KEY = "infojoy_watchlist_v1";
     const HISTORY_KEY = "infojoy_history_v1";
     const PROFILE_KEY = "infojoy_profile_v1";
+    const LOCKED_UID_STORAGE = "infojoy_locked_uid";
+    const LOCKED_SHORT_STORAGE = "infojoy_locked_short_uid";
 
     let currentUser = null;
     let serverWatchlist = null;
     let serverHistory = null;
+    let clientId = "";
+    let shortClientId = "";
+    let hashedTag = "";
+
+    try {
+        clientId = sessionStorage.getItem(LOCKED_UID_STORAGE) || "";
+        shortClientId = sessionStorage.getItem(LOCKED_SHORT_STORAGE) || "";
+        hashedTag = sessionStorage.getItem("infojoy_hashed_tag") || "";
+    } catch (e) {}
+
+    function scopedKey(base) {
+        return clientId ? `${base}_${clientId}` : base;
+    }
+
+    function setClientIdentity(uid, shortUid, hashTag) {
+        if (!uid) return;
+        clientId = String(uid);
+        shortClientId = String(shortUid || uid.slice(0, 11).toUpperCase());
+        if (hashTag) hashedTag = String(hashTag);
+        try {
+            sessionStorage.setItem(LOCKED_UID_STORAGE, clientId);
+            sessionStorage.setItem(LOCKED_SHORT_STORAGE, shortClientId);
+            if (hashedTag) sessionStorage.setItem("infojoy_hashed_tag", hashedTag);
+        } catch (e) {}
+        syncSessionIdUI();
+    }
+
+    function syncSessionIdUI() {
+        document.querySelectorAll("[data-session-short-id]").forEach((el) => {
+            el.textContent = shortClientId ? `ID: ${shortClientId}` : "ID: ...";
+        });
+        document.querySelectorAll("[data-session-full-id]").forEach((el) => {
+            el.textContent = clientId || "Generating...";
+        });
+        document.querySelectorAll("[data-session-hashed-tag]").forEach((el) => {
+            el.textContent = hashedTag || "u_...";
+        });
+    }
 
     function readJson(key, fallback) {
         try {
@@ -49,6 +89,9 @@
         const options = Object.assign({}, opts || {});
         const method = String(options.method || "GET").toUpperCase();
         const headers = Object.assign({ "Content-Type": "application/json" }, options.headers || {});
+        if (clientId) {
+            headers["X-Infojoy-Client-Id"] = clientId;
+        }
         if (method !== "GET" && method !== "HEAD") {
             if (!csrfToken) await fetchCsrfToken();
             if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
@@ -59,6 +102,13 @@
         }));
         const data = await resp.json().catch(() => ({}));
         if (data && data.csrf_token) csrfToken = data.csrf_token;
+        if (data && data.user_id && url !== "/api/auth/me") {
+            if (url === "/api/session/new" || url === "/api/auth/logout" || url === "/api/auth/login" || url === "/api/auth/register" || !clientId) {
+                setClientIdentity(data.user_id, data.short_id, data.hashed_tag);
+            } else if (data.hashed_tag && !hashedTag) {
+                setClientIdentity(clientId, shortClientId, data.hashed_tag);
+            }
+        }
         if (resp.status === 403 && !_retried && method !== "GET" && method !== "HEAD") {
             csrfToken = null;
             await fetchCsrfToken();
@@ -101,7 +151,7 @@
     /* ---------- Watchlist State (Server-Synced when Signed In) ---------- */
     function getWatchlist() {
         if (currentUser && Array.isArray(serverWatchlist)) return serverWatchlist;
-        const list = readJson(WATCHLIST_KEY, []);
+        const list = readJson(scopedKey(WATCHLIST_KEY), []);
         return Array.isArray(list) ? list : [];
     }
 
@@ -128,7 +178,7 @@
             }
         }
 
-        const list = readJson(WATCHLIST_KEY, []);
+        const list = readJson(scopedKey(WATCHLIST_KEY), []);
         const arr = Array.isArray(list) ? list : [];
         const idx = arr.findIndex((x) => x.id === item.id);
         let saved = false;
@@ -148,7 +198,7 @@
             saved = true;
             if (window.InfojoyUI) window.InfojoyUI.showToast(`Added "${item.title}" to Watchlist`);
         }
-        writeJson(WATCHLIST_KEY, arr.slice(0, 60));
+        writeJson(scopedKey(WATCHLIST_KEY), arr.slice(0, 60));
         syncWatchlistUI();
         return saved;
     }
@@ -207,7 +257,7 @@
     /* ---------- Viewing History / Continue Watching ---------- */
     function getHistory() {
         if (currentUser && Array.isArray(serverHistory)) return serverHistory;
-        const hist = readJson(HISTORY_KEY, []);
+        const hist = readJson(scopedKey(HISTORY_KEY), []);
         return Array.isArray(hist) ? hist : [];
     }
 
@@ -224,7 +274,7 @@
                 return;
             }
         }
-        const hist = readJson(HISTORY_KEY, []);
+        const hist = readJson(scopedKey(HISTORY_KEY), []);
         const filtered = (Array.isArray(hist) ? hist : []).filter((x) => x.id !== item.id);
         filtered.unshift({
             id: item.id,
@@ -237,7 +287,7 @@
             duration_sec: item.duration_sec || 0,
             viewed_at: Date.now(),
         });
-        writeJson(HISTORY_KEY, filtered.slice(0, 16));
+        writeJson(scopedKey(HISTORY_KEY), filtered.slice(0, 16));
         renderProfileHistory();
     }
 
@@ -331,7 +381,7 @@
             if (authSection) authSection.style.display = "block";
             if (signedInBanner) signedInBanner.style.display = "none";
             if (profileDrawerSub) profileDrawerSub.textContent = "Sign in to sync across devices";
-            const localProf = readJson(PROFILE_KEY, { name: "Cinema Lover", quality: "auto" });
+            const localProf = readJson(scopedKey(PROFILE_KEY), { name: "Cinema Lover", quality: "auto" });
             if (profileNameInput) profileNameInput.value = localProf.name || "Cinema Lover";
             if (prefQualitySelect) prefQualitySelect.value = localProf.quality || "auto";
         }
@@ -427,7 +477,7 @@
                     syncAuthUI();
                 }
             } else {
-                writeJson(PROFILE_KEY, { name: display_name, quality: preferred_quality });
+                writeJson(scopedKey(PROFILE_KEY), { name: display_name, quality: preferred_quality });
             }
             if (window.InfojoyUI) window.InfojoyUI.showToast("Profile preferences saved");
         });
@@ -439,7 +489,7 @@
                 await apiJson("/api/user/history", { method: "DELETE" });
                 serverHistory = [];
             } else {
-                writeJson(HISTORY_KEY, []);
+                writeJson(scopedKey(HISTORY_KEY), []);
             }
             renderProfileHistory();
             if (window.InfojoyUI) window.InfojoyUI.showToast("Viewing history cleared");
@@ -514,22 +564,189 @@
         }
     });
 
+    async function rotateSessionId() {
+        const res = await apiJson("/api/session/new", { method: "POST", body: "{}" });
+        if (res.ok && res.data && res.data.user_id) {
+            currentUser = null;
+            serverWatchlist = null;
+            serverHistory = null;
+            setClientIdentity(res.data.user_id, res.data.short_id);
+            syncAuthUI();
+            if (window.InfojoyUI) window.InfojoyUI.showToast(`Switched to new isolated ID: ${res.data.short_id}`);
+            window.dispatchEvent(new CustomEvent("infojoy:session-rotated", { detail: { user_id: res.data.user_id, short_id: res.data.short_id } }));
+            return res.data;
+        }
+        return null;
+    }
+
+    const copySessionIdBtn = document.getElementById("copySessionIdBtn");
+    const rotateSessionIdBtn = document.getElementById("rotateSessionIdBtn");
+    if (copySessionIdBtn) {
+        copySessionIdBtn.addEventListener("click", async () => {
+            if (!clientId) return;
+            try {
+                await navigator.clipboard.writeText(clientId);
+                if (window.InfojoyUI) window.InfojoyUI.showToast("Individual ID copied!");
+            } catch (e) {}
+        });
+    }
+    if (rotateSessionIdBtn) {
+        rotateSessionIdBtn.addEventListener("click", async () => {
+            await rotateSessionId();
+        });
+    }
+
+    /* ============================================================
+       SHARE POPUP, COPY LINK (WITH FALLBACK) & NATIVE SHARE
+       ============================================================ */
+    function showShareToast(msg) {
+        if (window.InfojoyUI && typeof window.InfojoyUI.showToast === "function") {
+            window.InfojoyUI.showToast(msg);
+            return;
+        }
+        const toast = document.getElementById("infojoyShareToast");
+        if (!toast) return;
+        toast.textContent = msg;
+        toast.classList.add("is-visible");
+        clearTimeout(toast._hideTimer);
+        toast._hideTimer = setTimeout(() => toast.classList.remove("is-visible"), 2600);
+    }
+
+    async function copyTextSafe(text) {
+        if (!text) return false;
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            try {
+                await navigator.clipboard.writeText(text);
+                return true;
+            } catch (_) {}
+        }
+        try {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.setAttribute("readonly", "");
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand("copy");
+            document.body.removeChild(ta);
+            return !!ok;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function openShareModal({ title, details, poster, url }) {
+        const modal = document.getElementById("shareModal");
+        if (!modal) return;
+        const absUrl = url ? new URL(url, window.location.origin).href : window.location.href;
+        const titleEl = document.getElementById("sharePreviewTitle");
+        const detailsEl = document.getElementById("sharePreviewDetails");
+        const posterEl = document.getElementById("sharePreviewPoster");
+        const inputEl = document.getElementById("shareUrlInput");
+        const openBtn = document.getElementById("shareModalOpenBtn");
+
+        if (titleEl) titleEl.textContent = title || "INFOJOY";
+        if (detailsEl) detailsEl.textContent = details || "Discover on INFOJOY — Infinity of Joy";
+        if (posterEl && poster) posterEl.src = poster;
+        if (inputEl) inputEl.value = absUrl;
+        if (openBtn) openBtn.href = absUrl;
+
+        modal.hidden = false;
+        modal.dataset.shareTitle = title || "INFOJOY";
+        modal.dataset.shareUrl = absUrl;
+    }
+
+    function closeShareModal() {
+        const modal = document.getElementById("shareModal");
+        if (modal) modal.hidden = true;
+    }
+
+    document.getElementById("closeShareModal")?.addEventListener("click", closeShareModal);
+    document.getElementById("shareModal")?.addEventListener("click", (e) => {
+        if (e.target && e.target.id === "shareModal") closeShareModal();
+    });
+    document.getElementById("shareModalCopyBtn")?.addEventListener("click", async () => {
+        const inputEl = document.getElementById("shareUrlInput");
+        const ok = await copyTextSafe(inputEl ? inputEl.value : window.location.href);
+        showShareToast(ok ? "Link copied to clipboard." : "Could not copy link. Select and copy manually.");
+    });
+    document.getElementById("shareModalNativeBtn")?.addEventListener("click", async () => {
+        const modal = document.getElementById("shareModal");
+        const url = modal?.dataset.shareUrl || window.location.href;
+        const title = modal?.dataset.shareTitle || "INFOJOY";
+        if (navigator.share) {
+            try {
+                await navigator.share({ title, text: "Discover this movie on INFOJOY.", url });
+                return;
+            } catch (err) {
+                if (err && err.name === "AbortError") return;
+            }
+        }
+        const ok = await copyTextSafe(url);
+        showShareToast(ok ? "Native share unavailable — link copied!" : "Copy the link above to share.");
+    });
+
+    document.addEventListener("click", async (e) => {
+        const copyBtn = e.target.closest("[data-copy-link]");
+        if (copyBtn) {
+            e.preventDefault();
+            e.stopPropagation();
+            const rawUrl = copyBtn.getAttribute("data-copy-link") || window.location.href;
+            const absUrl = new URL(rawUrl, window.location.origin).href;
+            const ok = await copyTextSafe(absUrl);
+            showShareToast(ok ? "Movie link copied!" : "Copy failed — use Share popup.");
+            return;
+        }
+        const shareBtn = e.target.closest("[data-share-trigger]");
+        if (shareBtn) {
+            e.preventDefault();
+            e.stopPropagation();
+            const title = shareBtn.getAttribute("data-share-title") || "INFOJOY";
+            const details = shareBtn.getAttribute("data-share-details") || "";
+            const poster = shareBtn.getAttribute("data-share-poster") || "";
+            const rawUrl = shareBtn.getAttribute("data-share-url") || window.location.href;
+            const absUrl = new URL(rawUrl, window.location.origin).href;
+            if (navigator.share && shareBtn.hasAttribute("data-native-first")) {
+                try {
+                    await navigator.share({ title, text: "Discover this movie on INFOJOY.", url: absUrl });
+                    return;
+                } catch (err) {
+                    if (err && err.name === "AbortError") return;
+                }
+            }
+            openShareModal({ title, details, poster, url: absUrl });
+        }
+    });
+
     window.InfojoyCatalog = {
         getWatchlist,
         toggleWatchlist,
         recordHistory,
         getHistory,
         openTrailer,
+        openShareModal,
+        copyTextSafe,
         syncWatchlistUI,
         getCurrentUser: () => currentUser,
+        getClientId: () => clientId,
+        getShortClientId: () => shortClientId,
+        rotateSessionId,
     };
 
-    /* Hydrate session on load */
+    syncSessionIdUI();
+
+    /* Hydrate session & pinned random individual ID on load */
     apiJson("/api/auth/me").then((res) => {
-        if (res.ok && res.data && res.data.authenticated && res.data.user) {
-            currentUser = res.data.user;
-            serverWatchlist = res.data.watchlist || [];
-            serverHistory = res.data.history || [];
+        if (res.ok && res.data) {
+            if (res.data.user_id) {
+                setClientIdentity(res.data.user_id, res.data.short_id);
+            }
+            if (res.data.authenticated && res.data.user) {
+                currentUser = res.data.user;
+                serverWatchlist = res.data.watchlist || [];
+                serverHistory = res.data.history || [];
+            }
         }
         syncAuthUI();
     }).catch(() => syncAuthUI());

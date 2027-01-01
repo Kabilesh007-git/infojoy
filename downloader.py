@@ -14,9 +14,17 @@ import requests
 from requests.adapters import HTTPAdapter
 import urllib3.exceptions
 
+from logging_utils import (
+    format_bytes,
+    get_logger,
+    get_progress_log_interval,
+    log_error,
+    log_event,
+    sanitize_url_for_log,
+)
 from security import assert_safe_url, safe_session_request
 
-logger = logging.getLogger("infojoy.downloader")
+logger = get_logger("infojoy.downloader")
 _FINALIZE_LOCK = threading.Lock()
 _FOLDER_CACHE_LOCK = threading.Lock()
 _FOLDER_CACHE: dict[tuple[str, bool], tuple[float, str]] = {}
@@ -109,7 +117,13 @@ class MovieDownloader:
             or os.getenv("VERCEL_ENV") is not None
         )
 
-        self.folder = get_download_folder()
+        base_folder = get_download_folder()
+        if self.owner_id:
+            owner_dir_tag = hashlib.sha256(self.owner_id.encode("utf-8")).hexdigest()[:16]
+            self.folder = os.path.join(base_folder, f"u_{owner_dir_tag}")
+            os.makedirs(self.folder, exist_ok=True)
+        else:
+            self.folder = base_folder
 
         explicit_filename = str(getattr(movie_data, "filename", "") or "").strip()
         if explicit_filename:
@@ -291,6 +305,29 @@ class MovieDownloader:
             "message": message,
         }
         self.update_status(status, status_data, lock, **values)
+
+    def _log_progress(self, status_label: str, metrics: dict, downloaded_bytes: int, total_bytes: int) -> None:
+        now = time.monotonic()
+        interval = get_progress_log_interval()
+        last = getattr(self, "_last_progress_log_ts", 0.0)
+        if (now - last) < interval:
+            return
+        self._last_progress_log_ts = now
+        log_event(
+            logger,
+            logging.INFO,
+            "DOWNLOADER",
+            "PROGRESS",
+            "Movie=%s | Quality=%s | Status=%s | %.1f%% | %s / %s | Speed=%.2f MB/s | ETA=%s",
+            self.movie_name,
+            self.quality or "Unknown",
+            status_label,
+            float(metrics.get("percentage", 0)),
+            format_bytes(downloaded_bytes),
+            format_bytes(total_bytes) if total_bytes > 0 else "Unknown",
+            float(metrics.get("speed", 0)),
+            metrics.get("eta", "Unknown"),
+        )
 
     def _safe_request(self, session, method, url, *, extra_headers=None, cancel_check=None, **kwargs):
         def _hdrs(target_url):
@@ -832,6 +869,7 @@ class MovieDownloader:
                     status_data.update(update_vals)
                     if status is not None and status is not status_data:
                         status.update(update_vals)
+                self._log_progress("downloading", metrics, current_bytes, total_size)
                 last_update = now
 
             cancel_event.wait(0.03)
@@ -993,6 +1031,7 @@ class MovieDownloader:
                                 status_data.update(update_vals)
                                 if status is not None and status is not status_data:
                                     status.update(update_vals)
+                            self._log_progress("downloading", metrics, downloaded, total_size)
                             last_update = now
 
                 if total_size > 0 and downloaded < total_size and not cancel_check():
@@ -1100,6 +1139,16 @@ class MovieDownloader:
 
         def _mark_cancelled():
             self._cleanup_part_file(remove_meta=True)
+            log_event(
+                logger,
+                logging.INFO,
+                "DOWNLOADER",
+                "CANCELLED",
+                "Download cancelled | movie=%s | quality=%s | source=%s",
+                self.movie_name,
+                self.quality or "Unknown",
+                sanitize_url_for_log(self.url, is_private_download=True),
+            )
             self.update_status(
                 status,
                 status_data,
@@ -1164,11 +1213,32 @@ class MovieDownloader:
                 _mark_cancelled()
                 return
 
-            logger.info("Download starting: movie=%s quality=%s env=%s", self.movie_name, self.quality, "vercel" if self.is_vercel else "local")
+            log_event(
+                logger,
+                logging.INFO,
+                "DOWNLOADER",
+                "START",
+                "Download starting | movie=%s | quality=%s | source=%s | env=%s",
+                self.movie_name,
+                self.quality or "Unknown",
+                sanitize_url_for_log(self.url, is_private_download=True),
+                "vercel" if self.is_vercel else "local",
+            )
 
             cancel_check = lambda: self._is_cancelled(status_data, lock, cancel_event)
             final_url, total_size, supports_ranges, _, etag, last_modified = self._probe_url(cancel_check)
             total_mb = total_size / (1024 * 1024) if total_size > 0 else 0
+            log_event(
+                logger,
+                logging.INFO,
+                "DOWNLOADER",
+                "PROBE",
+                "Probe complete | movie=%s | size=%s | range=%s | final_url=%s",
+                self.movie_name,
+                format_bytes(total_size) if total_size > 0 else "Unknown",
+                supports_ranges,
+                sanitize_url_for_log(final_url, is_private_download=True),
+            )
 
             if self._is_cancelled(status_data, lock, cancel_event):
                 _mark_cancelled()
@@ -1296,7 +1366,19 @@ class MovieDownloader:
                 status_data.update(done_vals)
                 if status is not None and status is not status_data:
                     status.update(done_vals)
-            logger.info("Download finished: %s (%.2f MB at %.2f MB/s)", self.basename, final_mb, average_speed)
+            log_event(
+                logger,
+                logging.INFO,
+                "DOWNLOADER",
+                "COMPLETED",
+                "Download finished | movie=%s | quality=%s | file=%s | size=%.2f MB | speed=%.2f MB/s | elapsed=%s",
+                self.movie_name,
+                self.quality or "Unknown",
+                self.basename,
+                final_mb,
+                average_speed,
+                self.format_time(duration),
+            )
 
         except _DownloadCancelledError:
             _mark_cancelled()
@@ -1305,24 +1387,28 @@ class MovieDownloader:
             if self._is_cancelled(status_data, lock, cancel_event):
                 _mark_cancelled()
                 return
+            log_error(logger, "DOWNLOADER", "ERROR", e, message=f"Download timeout for {self.movie_name}", url=self.url, is_private=True)
             self.set_error(status_data, lock, f"Connection timed out: {e}", status)
             raise
         except requests.exceptions.ConnectionError as e:
             if self._is_cancelled(status_data, lock, cancel_event):
                 _mark_cancelled()
                 return
+            log_error(logger, "DOWNLOADER", "ERROR", e, message=f"Connection error for {self.movie_name}", url=self.url, is_private=True)
             self.set_error(status_data, lock, f"Connection error: {e}", status)
             raise
         except requests.exceptions.HTTPError as e:
             if self._is_cancelled(status_data, lock, cancel_event):
                 _mark_cancelled()
                 return
+            log_error(logger, "DOWNLOADER", "ERROR", e, message=f"HTTP error for {self.movie_name}", url=self.url, is_private=True)
             self.set_error(status_data, lock, f"HTTP error: {e}", status)
             raise
         except (requests.RequestException, OSError, ValueError) as e:
             if self._is_cancelled(status_data, lock, cancel_event):
                 _mark_cancelled()
                 return
+            log_error(logger, "DOWNLOADER", "ERROR", e, message=f"Download failed for {self.movie_name}", url=self.url, is_private=True)
             # Clean up corrupted/unresumable partial files on validation, HTTP 4xx, zero-byte, or disk errors
             if isinstance(e, (OSError, ValueError)) or total_size <= 0:
                 self._cleanup_part_file(remove_meta=True)
@@ -1332,6 +1418,7 @@ class MovieDownloader:
             if self._is_cancelled(status_data, lock, cancel_event):
                 _mark_cancelled()
                 return
+            log_error(logger, "DOWNLOADER", "ERROR", e, message=f"Unexpected download failure for {self.movie_name}", url=self.url, is_private=True)
             self._cleanup_part_file(remove_meta=True)
             self.set_error(status_data, lock, f"Download failed: {e}", status)
             raise

@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#070910">
+    <meta name="theme-color" content="#08090C">
     <title>INFOJOY — Download Dashboard</title>
     <meta name="description" content="Manage your INFOJOY movie downloads, active transfers, and completed library.">
     <meta name="robots" content="noindex, nofollow">
@@ -12,12 +12,13 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
 
     <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=76">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/downloads.css') }}?v=76">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=76">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/downloads.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/infojoy-platform.css') }}?v=81">
 </head>
 
 <body>
@@ -39,11 +40,21 @@
                 {% else %}
                 <p class="folder-path">Saved folder: <code>{{ folder }}</code></p>
                 {% endif %}
+                <p class="folder-path" style="margin-top:6px;">
+                    Isolated Workspace ID:
+                    <code data-session-short-id style="color:var(--accent-secondary);">{{ 'ID: ' + short_id if short_id else 'ID: ...' }}</code>
+                    <span style="color:var(--text-muted); font-size:12px;"> &bull; Strictly private to this ID</span>
+                </p>
             </div>
 
-            <a href="/" class="primary-button">
-                <span>Search New Movie</span>
-            </a>
+            <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+                <a href="/watermark" class="secondary-button">
+                    <span>Watermark Studio</span>
+                </a>
+                <a href="/" class="primary-button">
+                    <span>Search New Movie</span>
+                </a>
+            </div>
         </div>
 
         {% if storage_info and not storage_info.persistent %}
@@ -132,9 +143,9 @@
 
     {% include "_footer.html" %}
     {% include "_download_dock.html" %}
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=76" defer></script>
-    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=76" defer></script>
-    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=76" defer></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=80" defer></script>
+    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=80" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=80" defer></script>
     <script>
         const INITIAL_JOBS = {{ jobs | tojson }};
         const INITIAL_FILES = {{ files | tojson }};
@@ -300,6 +311,9 @@
                         <p>${escapeHtml(file.size_display)} • ${escapeHtml(file.modified || "")}</p>
                     </div>
                     <div class="file-actions">
+                        <a href="/watermark?file=${encodeURIComponent(file.name)}" class="job-btn" title="Open in Watermark Remover Studio">
+                            <span>Watermark</span>
+                        </a>
                         <a href="/download_file/${encodeURIComponent(file.name)}" class="action-download">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -359,6 +373,16 @@
             }
         }
 
+        function clientHeaders(extra) {
+            const hdrs = Object.assign({}, extra || {});
+            try {
+                const uid = (window.InfojoyCatalog && window.InfojoyCatalog.getClientId && window.InfojoyCatalog.getClientId()) ||
+                    sessionStorage.getItem("infojoy_locked_uid") || "";
+                if (uid) hdrs["X-Infojoy-Client-Id"] = uid;
+            } catch (e) {}
+            return hdrs;
+        }
+
         async function deleteFile(filename, btn) {
             if (pendingButtons.has("del:" + filename)) return;
             pendingButtons.add("del:" + filename);
@@ -366,7 +390,7 @@
             try {
                 const response = await fetch("/delete_file", {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: clientHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ filename })
                 });
                 const data = await response.json();
@@ -374,7 +398,11 @@
                     throw new Error(data.error || "Delete failed");
                 }
                 allFiles = allFiles.filter(f => f.name !== filename);
-                renderAll();
+                window.addEventListener("infojoy:session-rotated", function () {
+            pollJobs(true);
+        });
+
+        renderAll();
                 toast("File deleted");
             } catch (error) {
                 toast(error.message);
@@ -394,7 +422,7 @@
             try {
                 const res = await fetch("/cancel_download", {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: clientHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ job_id: jobId })
                 });
                 const data = await res.json();
@@ -428,7 +456,7 @@
             try {
                 const res = await fetch("/retry_download", {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: clientHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ job_id: jobId })
                 });
                 const data = await res.json();
@@ -453,12 +481,16 @@
             if (isPolling && !immediate) return;
             isPolling = true;
             try {
-                const res = await fetch("/api/download_jobs", { cache: "no-store" });
+                const res = await fetch("/api/download_jobs", { cache: "no-store", headers: clientHeaders() });
                 if (!res.ok) throw new Error("Could not refresh downloads");
                 const data = await res.json();
                 if (Array.isArray(data.jobs)) allJobs = data.jobs;
                 if (Array.isArray(data.files)) allFiles = data.files;
-                renderAll();
+                window.addEventListener("infojoy:session-rotated", function () {
+            pollJobs(true);
+        });
+
+        renderAll();
 
                 const anyRunning = allJobs.some(j => j.running);
                 if (anyRunning) {
@@ -484,7 +516,11 @@
                 this.classList.add("active");
                 this.setAttribute("aria-selected", "true");
                 activeFilter = this.dataset.filter || "all";
-                renderAll();
+                window.addEventListener("infojoy:session-rotated", function () {
+            pollJobs(true);
+        });
+
+        renderAll();
             });
         });
 
@@ -492,7 +528,11 @@
         if (searchInput) {
             searchInput.addEventListener("input", function () {
                 searchQuery = this.value.trim().toLowerCase();
-                renderAll();
+                window.addEventListener("infojoy:session-rotated", function () {
+            pollJobs(true);
+        });
+
+        renderAll();
             });
         }
 
@@ -517,6 +557,10 @@
             const filename = btn.dataset.filename || "";
             if (!filename) return;
             deleteFile(filename, btn);
+        });
+
+        window.addEventListener("infojoy:session-rotated", function () {
+            pollJobs(true);
         });
 
         renderAll();

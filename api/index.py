@@ -1,5 +1,6 @@
 import base64
 import gzip
+import hashlib
 import json
 import logging
 import os
@@ -23,6 +24,7 @@ from flask import (
     Response,
     abort,
     flash,
+    g,
     get_flashed_messages,
     jsonify,
     redirect,
@@ -48,13 +50,18 @@ BASE_DIR = os.path.dirname(
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-_LOG_LEVEL_NAME = os.getenv("INFOJOY_LOG_LEVEL", "WARNING").strip().upper()
-_LOG_LEVEL = getattr(logging, _LOG_LEVEL_NAME, logging.WARNING)
-logging.basicConfig(
-    level=_LOG_LEVEL,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+from logging_utils import (
+    configure_logging,
+    get_logger,
+    log_error,
+    log_event,
+    log_http_request,
+    log_http_response,
+    redact_sensitive,
 )
-logger = logging.getLogger("infojoy.web")
+
+configure_logging()
+logger = get_logger("infojoy.web")
 
 from downloader import MovieDownloader, get_download_folder
 from download_engine.errors import DownloadEngineError, DownloadErrorCode
@@ -77,8 +84,17 @@ from providers.catalog_data import (
 )
 from extract import ExtractBG
 from security import safe_session_request, validate_safe_url
-from storage import create_storage_backend, is_safe_filename
+from storage import create_storage_backend, is_safe_filename, owner_storage_tag
 from user_store import UserStore
+from video_watermark_tools import (
+    AuthorizationRequiredError,
+    FFmpegUnavailableError,
+    SUPPORTED_EXTENSIONS as WATERMARK_SUPPORTED_EXTENSIONS,
+    WatermarkToolError,
+    is_ffmpeg_available,
+    probe_video,
+    remove_authorized_watermark,
+)
 
 
 # ============================================================
@@ -180,8 +196,17 @@ def _current_user():
 # ============================================================
 
 _CSRF_SESSION_KEY = "csrf_token"
-_CSRF_PROTECTED_PREFIXES = ("/api/auth/", "/api/user/")
+_CSRF_PROTECTED_PREFIXES = ("/api/auth/", "/api/user/", "/api/session/")
 _CSRF_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+_ID_LOCK_EXEMPT_PATHS = frozenset({
+    "/api/session/identity",
+    "/api/session/new",
+    "/api/csrf-token",
+    "/api/auth/me",
+    "/api/auth/login",
+    "/api/auth/register",
+    "/api/auth/logout",
+})
 
 
 def _csrf_token(rotate: bool = False) -> str:
@@ -194,6 +219,19 @@ def _csrf_token(rotate: bool = False) -> str:
 
 @app.before_request
 def _enforce_csrf():
+    # Enforce per-tab/client locked random ID when X-Infojoy-Client-Id is explicitly sent.
+    claimed_uid = (request.headers.get("X-Infojoy-Client-Id") or "").strip()
+    if claimed_uid and request.path not in _ID_LOCK_EXEMPT_PATHS:
+        active_uid = session.get("infojoy_uid")
+        if active_uid and not secrets.compare_digest(str(active_uid), claimed_uid):
+            return jsonify({
+                "success": False,
+                "code": "session_id_mismatch",
+                "active_user_id": active_uid,
+                "claimed_user_id": claimed_uid,
+                "error": "Your workspace session ID changed. Refresh to stay isolated in your active ID.",
+            }), 409
+
     if request.method in _CSRF_SAFE_METHODS:
         return None
     if not request.path.startswith(_CSRF_PROTECTED_PREFIXES):
@@ -210,7 +248,49 @@ def _enforce_csrf():
 
 @app.route("/api/csrf-token")
 def api_csrf_token():
-    resp = jsonify({"success": True, "csrf_token": _csrf_token()})
+    owner_id = _get_owner_id()
+    resp = jsonify({
+        "success": True,
+        "csrf_token": _csrf_token(),
+        "user_id": owner_id,
+        "short_id": _format_short_owner_id(owner_id),
+        "hashed_tag": owner_storage_tag(owner_id),
+    })
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/session/identity")
+def api_session_identity():
+    """Return the visitor's pinned random individual ID (without changing it)."""
+    owner_id = _get_owner_id()
+    user = _current_user()
+    resp = jsonify({
+        "success": True,
+        "user_id": owner_id,
+        "short_id": _format_short_owner_id(owner_id),
+        "hashed_tag": owner_storage_tag(owner_id),
+        "authenticated": bool(user),
+        "user": user,
+    })
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/session/new", methods=["POST"])
+def api_session_new():
+    """Explicitly rotate to a brand-new isolated random individual ID."""
+    session.pop("user_id", None)
+    new_uid = _generate_random_owner_id()
+    session["infojoy_uid"] = new_uid
+    session.permanent = True
+    resp = jsonify({
+        "success": True,
+        "user_id": new_uid,
+        "short_id": _format_short_owner_id(new_uid),
+        "hashed_tag": owner_storage_tag(new_uid),
+        "csrf_token": _csrf_token(rotate=True),
+    })
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -388,19 +468,40 @@ _download_jobs = {}
 _JOB_STORE = create_job_store()
 _STORAGE = create_storage_backend(is_vercel=IS_VERCEL)
 _MAX_CONCURRENT_DOWNLOADS = max(1, int(os.getenv("INFOJOY_MAX_CONCURRENT_DOWNLOADS", "24") or "24"))
+_MAX_CONCURRENT_DOWNLOADS_PER_USER = max(1, int(os.getenv("INFOJOY_MAX_USER_DOWNLOADS", "4") or "4"))
 _JOB_RETENTION_SECONDS = max(60, int(os.getenv("INFOJOY_JOB_RETENTION_SECONDS", "600") or "600"))
 _MAX_STORED_FINISHED_JOBS = max(64, int(os.getenv("INFOJOY_MAX_STORED_FINISHED_JOBS", "1024") or "1024"))
 _FILES_CACHE_TTL = float(os.getenv("INFOJOY_FILES_CACHE_TTL", "2.0") or "2.0")
 _FILES_CACHE_LOCK = Lock()
-_FILES_CACHE = {"ts": 0.0, "folder": "", "files": []}
+_FILES_CACHE: dict[str, tuple[float, str, list]] = {}
+_OWNER_ID_RE = re.compile(r"^[a-zA-Z0-9_.:-]{4,64}$")
+
+
+def _generate_random_owner_id() -> str:
+    """Create a cryptographically hashed random individual workspace/session ID."""
+    raw_entropy = (
+        secrets.token_bytes(32)
+        + os.urandom(16)
+        + f"{time.time_ns()}:{os.getpid()}:{threading.get_ident()}".encode("utf-8")
+    )
+    digest = hashlib.sha256(raw_entropy).hexdigest()[:24]
+    return f"ij_{digest}"
+
+
+def _format_short_owner_id(owner_id: str) -> str:
+    clean = str(owner_id or "").strip()
+    if clean.startswith("ij_") and len(clean) >= 11:
+        return f"IJ-{clean[3:11].upper()}"
+    return f"IJ-{hashlib.sha256(clean.encode('utf-8')).hexdigest()[:8].upper()}"
 
 
 def _get_owner_id() -> str:
-    """Return a stable, signed-cookie-backed identifier for the current browser session."""
+    """Return a stable, signed-cookie-backed random individual ID for this user."""
     uid = session.get("infojoy_uid")
-    if not uid or not isinstance(uid, str):
-        uid = secrets.token_urlsafe(16)
+    if not uid or not isinstance(uid, str) or not _OWNER_ID_RE.fullmatch(uid):
+        uid = _generate_random_owner_id()
         session["infojoy_uid"] = uid
+        session.permanent = True
     return uid
 
 
@@ -413,9 +514,11 @@ def _movie_job_key(movie_name: str, quality: str, content_type: str = "movie", c
 _DISPLAY_STATUS_MAP = {
     "idle": "Waiting",
     "waiting": "Waiting",
-    "starting": "Processing",
-    "connecting": "Processing",
+    "queued": "Waiting",
+    "starting": "Connecting",
+    "connecting": "Connecting",
     "downloading": "Downloading",
+    "paused": "Paused",
     "cancelling": "Cancelling",
     "finalizing": "Processing",
     "completed": "Completed",
@@ -487,9 +590,11 @@ def _prune_finished_jobs_locked(now: float = None):
             _download_jobs.pop(jid, None)
 
 
-def _count_active_jobs_locked() -> int:
+def _count_active_jobs_locked(owner_id: str = None) -> int:
     count = 0
     for job in _download_jobs.values():
+        if owner_id is not None and job.get("owner_id") != owner_id:
+            continue
         with job["lock"]:
             if job["status"].get("running"):
                 count += 1
@@ -503,7 +608,7 @@ def _snapshot_job_status(job: dict) -> dict:
     snap["display_status"] = _display_status_for(st)
     snap["storage_backend"] = _STORAGE.backend_name
     if snap.get("completed") and snap.get("file_basename"):
-        snap["file_available"] = _STORAGE.exists(snap["file_basename"])
+        snap["file_available"] = _STORAGE.exists(snap["file_basename"], owner_id=job.get("owner_id", ""))
     else:
         snap["file_available"] = False
     snap["can_retry"] = st in ("error", "failed", "cancelled", "expired") and bool(job.get("details_token"))
@@ -647,27 +752,33 @@ def _format_file_size(size_bytes):
     return f"{size_bytes / (1024 ** 2):.2f} MB"
 
 
-def _invalidate_files_cache() -> None:
+def _invalidate_files_cache(owner_id: str = None) -> None:
     with _FILES_CACHE_LOCK:
-        _FILES_CACHE["ts"] = 0.0
+        if owner_id is None:
+            _FILES_CACHE.clear()
+        else:
+            _FILES_CACHE.pop(owner_id, None)
 
 
-def _list_downloaded_files(force_refresh: bool = False):
+def _list_downloaded_files(owner_id: str = "", force_refresh: bool = False):
     now = time.monotonic()
     folder = _STORAGE.location_label()
+    cache_key = str(owner_id or "")
     if not force_refresh and _FILES_CACHE_TTL > 0:
         with _FILES_CACHE_LOCK:
+            cached = _FILES_CACHE.get(cache_key)
             if (
-                _FILES_CACHE["ts"] > 0
-                and _FILES_CACHE["folder"] == folder
-                and (now - _FILES_CACHE["ts"]) < _FILES_CACHE_TTL
+                cached
+                and cached[0] > 0
+                and cached[1] == folder
+                and (now - cached[0]) < _FILES_CACHE_TTL
             ):
-                return _FILES_CACHE["folder"], list(_FILES_CACHE["files"])
-    files = _STORAGE.list_files()
+                return cached[1], list(cached[2])
+    files = _STORAGE.list_files(owner_id=cache_key)
     with _FILES_CACHE_LOCK:
-        _FILES_CACHE["ts"] = time.monotonic()
-        _FILES_CACHE["folder"] = folder
-        _FILES_CACHE["files"] = list(files)
+        if len(_FILES_CACHE) > 512:
+            _FILES_CACHE.clear()
+        _FILES_CACHE[cache_key] = (time.monotonic(), folder, list(files))
     return folder, files
 
 
@@ -716,10 +827,11 @@ def _client_ip() -> str:
 
 
 def _check_rate_limit(scope: str, limit: int, window_sec: int = _RATE_WINDOW_SEC):
-    """Thread-safe sliding-window per-IP rate limiter. Returns (allowed, retry_after)."""
+    """Thread-safe sliding-window per-IP + per-user-ID rate limiter. Returns (allowed, retry_after)."""
     global _RATE_LAST_PRUNE
     now = time.monotonic()
-    key = (scope, _client_ip())
+    owner_scope = str(session.get("infojoy_uid") or request.headers.get("X-Infojoy-Client-Id") or "").strip()
+    key = (scope, _client_ip(), owner_scope)
 
     with _RATE_LOCK:
         if now - _RATE_LAST_PRUNE > 120 or len(_RATE_BUCKETS) > 4096:
@@ -785,8 +897,38 @@ def _serve_cached_page(cache_key: str, template_name: str, **context):
     return resp
 
 
+@app.before_request
+def _log_incoming_request():
+    g._req_start = time.perf_counter()
+    if request.path.startswith("/static/"):
+        return
+    req_url = request.full_path.rstrip("?") if request.query_string else request.path
+    log_http_request(
+        logger,
+        request.method,
+        req_url,
+        module_tag="API",
+        stage_tag="REQUEST",
+        level=logging.DEBUG if request.path == "/status" else logging.INFO,
+    )
+
+
 @app.after_request
 def apply_perf_and_security_headers(response):
+    if not request.path.startswith("/static/"):
+        t0 = getattr(g, "_req_start", None)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0 if t0 is not None else None
+        req_url = request.full_path.rstrip("?") if request.query_string else request.path
+        log_http_response(
+            logger,
+            request.method,
+            req_url,
+            response.status_code,
+            elapsed_ms=elapsed_ms,
+            module_tag="API",
+            stage_tag="RESPONSE",
+            level=logging.DEBUG if request.path == "/status" else logging.INFO,
+        )
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
@@ -819,9 +961,11 @@ def apply_perf_and_security_headers(response):
         )
 
     # Never cache personalized / auth responses.
-    if request.path.startswith(("/api/auth/", "/api/user/", "/api/csrf-token")) or request.path in (
+    if request.path.startswith(("/api/auth/", "/api/user/", "/api/session/", "/api/watermark/", "/api/csrf-token")) or request.path in (
         "/watchlist",
         "/profile",
+        "/downloads",
+        "/watermark",
     ):
         response.headers["Cache-Control"] = "no-store"
     elif (
@@ -833,7 +977,7 @@ def apply_perf_and_security_headers(response):
         if request.path in (
             "/features", "/about", "/robots.txt", "/sitemap.xml",
             "/google270a3b9c6e96d6b4.html", "/movies", "/series", "/discover",
-        ) or request.path.startswith(("/title/", "/watch/")):
+        ) or request.path.startswith(("/title/", "/movie/", "/watch/")):
             response.headers["Cache-Control"] = "public, max-age=300, stale-while-revalidate=600"
         elif request.path in ("/", "/search"):
             response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
@@ -912,7 +1056,7 @@ def handle_429(err):
 
 @app.errorhandler(500)
 def handle_500(err):
-    logger.exception("Unhandled server error: %s", err)
+    log_error(logger, "API", "ERROR", err, message=f"Unhandled server error on {request.method} {request.path}")
     if _wants_json_error():
         return jsonify({"success": False, "error": "An internal server error occurred."}), 500
     return render_template(
@@ -1176,6 +1320,7 @@ def robots_txt():
             "Disallow: /web_stream_chunk",
             "Disallow: /health",
             "Disallow: /downloads",
+            "Disallow: /watermark",
             "Disallow: /watchlist",
             "Disallow: /profile",
             "Disallow: /api/",
@@ -1727,11 +1872,17 @@ def api_auth_register():
     )
     if err or not user:
         return jsonify({"success": False, "error": err or "Registration failed."}), 400
+    prev_user_id = session.get("user_id")
+    if prev_user_id and int(prev_user_id) != int(user["id"]):
+        session["infojoy_uid"] = _generate_random_owner_id()
+    owner_id = _get_owner_id()
     session["user_id"] = user["id"]
     session.permanent = True
     return jsonify({
         "success": True,
         "user": user,
+        "user_id": owner_id,
+        "short_id": _format_short_owner_id(owner_id),
         "csrf_token": _csrf_token(rotate=True),
         "watchlist": _USER_STORE.get_watchlist(user["id"]),
         "history": _USER_STORE.get_history(user["id"]),
@@ -1744,11 +1895,17 @@ def api_auth_login():
     user = _USER_STORE.authenticate(data.get("identifier", ""), data.get("password", ""))
     if not user:
         return jsonify({"success": False, "error": "Invalid username/email or password."}), 401
+    prev_user_id = session.get("user_id")
+    if prev_user_id and int(prev_user_id) != int(user["id"]):
+        session["infojoy_uid"] = _generate_random_owner_id()
+    owner_id = _get_owner_id()
     session["user_id"] = user["id"]
     session.permanent = True
     return jsonify({
         "success": True,
         "user": user,
+        "user_id": owner_id,
+        "short_id": _format_short_owner_id(owner_id),
         "csrf_token": _csrf_token(rotate=True),
         "watchlist": _USER_STORE.get_watchlist(user["id"]),
         "history": _USER_STORE.get_history(user["id"]),
@@ -1758,18 +1915,35 @@ def api_auth_login():
 @app.route("/api/auth/logout", methods=["POST"])
 def api_auth_logout():
     session.pop("user_id", None)
-    return jsonify({"success": True, "csrf_token": _csrf_token(rotate=True)})
+    new_uid = _generate_random_owner_id()
+    session["infojoy_uid"] = new_uid
+    return jsonify({
+        "success": True,
+        "user_id": new_uid,
+        "short_id": _format_short_owner_id(new_uid),
+        "hashed_tag": owner_storage_tag(new_uid),
+        "csrf_token": _csrf_token(rotate=True),
+    })
 
 
 @app.route("/api/auth/me")
 def api_auth_me():
+    owner_id = _get_owner_id()
     user = _current_user()
     if not user:
-        return jsonify({"success": True, "authenticated": False, "user": None})
+        return jsonify({
+            "success": True,
+            "authenticated": False,
+            "user": None,
+            "user_id": owner_id,
+            "short_id": _format_short_owner_id(owner_id),
+        })
     return jsonify({
         "success": True,
         "authenticated": True,
         "user": user,
+        "user_id": owner_id,
+        "short_id": _format_short_owner_id(owner_id),
         "watchlist": _USER_STORE.get_watchlist(user["id"]),
         "history": _USER_STORE.get_history(user["id"]),
     })
@@ -1819,6 +1993,7 @@ def api_user_history():
     return jsonify({"success": True, "items": items})
 
 
+@app.route("/movie/<slug>")
 @app.route("/title/<slug>")
 def title_detail(slug: str):
     if not _SLUG_RE.match(slug or ""):
@@ -1914,7 +2089,7 @@ def downdload_process(movie):
         counts = [item for item in getattr(data, "count", []) if item] if ok else []
         return (data, counts) if ok and counts else (None, [])
     except Exception as e:
-        logger.warning("Movie processing error for '%s': %s", movie, e)
+        log_error(logger, "API", "STAGE 1", e, message=f"Movie processing error for '{movie}'", level=logging.WARNING)
         return None, []
 
 
@@ -2332,7 +2507,7 @@ def run_download(job_id: str, target_data):
                     "expires_at": expires_iso,
                     "message": job_status.get("message") or "Download completed",
                 })
-                _invalidate_files_cache()
+                _invalidate_files_cache(owner_id)
             elif current_state not in ("error", "cancelled"):
                 job_status.update({
                     "status": DownloadState.FAILED.value,
@@ -2350,7 +2525,14 @@ def run_download(job_id: str, target_data):
             job["finished_at"] = time.time()
 
     except DownloadEngineError as e:
-        logger.warning("Download job %s failed [%s]: %s", job_id, e.code.value, e.user_message)
+        log_error(
+            logger,
+            "API",
+            f"STAGE {e.failed_stage}" if e.failed_stage else "DOWNLOAD",
+            e,
+            message=f"Download job {job_id[:8]} failed [{e.code.value}]",
+            level=logging.WARNING,
+        )
         with job_lock:
             job_status["running"] = False
             job_status.update({
@@ -2363,7 +2545,7 @@ def run_download(job_id: str, target_data):
             })
             job["finished_at"] = time.time()
     except Exception as e:
-        logger.warning("Download job %s failed: %s", job_id, e)
+        log_error(logger, "API", "DOWNLOAD", e, message=f"Download job {job_id[:8]} failed", level=logging.WARNING)
         public_err = "Download failed due to a network or server error."
         err_code = DownloadErrorCode.RESOURCE_UNAVAILABLE.value
         if isinstance(e, ValueError):
@@ -2468,6 +2650,11 @@ def _launch_download_job(owner_id: str, details_token: str, req_or_token_data):
 
     with _jobs_registry_lock:
         _prune_finished_jobs_locked()
+        if _count_active_jobs_locked(owner_id=owner_id) >= _MAX_CONCURRENT_DOWNLOADS_PER_USER:
+            return None, 429, (
+                f"You already have {_MAX_CONCURRENT_DOWNLOADS_PER_USER} active downloads in your workspace. "
+                "Wait for one to finish or cancel one before starting another."
+            )
         if _count_active_jobs_locked() >= _MAX_CONCURRENT_DOWNLOADS:
             return None, 429, "Server download capacity reached. Please try again shortly."
 
@@ -2874,10 +3061,13 @@ def status():
 def api_download_jobs():
     """Return owner's download jobs, stored files, and storage health for live UI refresh."""
     owner_id = _get_owner_id()
-    folder, files = _list_downloaded_files()
+    folder, files = _list_downloaded_files(owner_id=owner_id)
     owner_jobs = _get_owner_jobs(owner_id, limit=30)
     return jsonify({
         "success": True,
+        "user_id": owner_id,
+        "short_id": _format_short_owner_id(owner_id),
+        "hashed_tag": owner_storage_tag(owner_id),
         "jobs": owner_jobs,
         "files": files,
         "folder": folder,
@@ -2888,8 +3078,8 @@ def api_download_jobs():
 
 @app.route("/downloads")
 def downloads_page():
-    folder, files = _list_downloaded_files()
     owner_id = _get_owner_id()
+    folder, files = _list_downloaded_files(owner_id=owner_id)
     owner_jobs = _get_owner_jobs(owner_id, limit=30)
     active_status = next((j for j in owner_jobs if j.get("running")), None) or (
         owner_jobs[0] if owner_jobs else _default_download_status()
@@ -2901,8 +3091,79 @@ def downloads_page():
         storage_info=_STORAGE.health(),
         active_status=active_status,
         jobs=owner_jobs,
+        owner_id=owner_id,
+        short_id=_format_short_owner_id(owner_id),
         is_vercel=IS_VERCEL,
     )
+
+
+@app.route("/api/downloads/share", methods=["POST"])
+def api_downloads_share():
+    """Create a short-lived signed share link for an owned, completed download."""
+    csrf_err = _enforce_csrf()
+    if csrf_err:
+        return csrf_err
+
+    data = request.get_json(silent=True) or request.form or {}
+    filename = str(data.get("filename") or "").strip()
+    ok, safe_name = is_safe_filename(filename)
+    if not ok:
+        return jsonify({"success": False, "error": "Invalid filename."}), 400
+
+    owner_id = _get_owner_id()
+    if not _STORAGE.exists(safe_name, owner_id=owner_id):
+        return jsonify({"success": False, "error": "File not found in your downloads."}), 404
+
+    ttl = 3600
+    token = _encode_state(
+        {"fn": safe_name, "oid": owner_id, "exp": int(time.time()) + ttl},
+        kind="download_share",
+    )
+    share_path = url_for("shared_download_file", token=token)
+    share_url = f"{request.host_url.rstrip('/')}{share_path}"
+    log_event(logger, logging.INFO, "API", "SHARE", "Created expiring download share link | file=%s | ttl=%ss", safe_name, ttl)
+    return jsonify({"success": True, "share_url": share_url, "share_path": share_path, "expires_in": ttl})
+
+
+@app.route("/shared/<token>")
+def shared_download_file(token: str):
+    """Serve an owned completed download via an expiring signed share token."""
+    payload, reason = _decode_state_detailed(token, expected_kind="download_share")
+    if payload is None:
+        code = 410 if reason == "expired" else 404
+        return render_template(
+            "error.html",
+            code=code,
+            title="Share Link Expired" if code == 410 else "Share Link Invalid",
+            message="This shared download link has expired or is invalid.",
+            is_vercel=IS_VERCEL,
+        ), code
+
+    exp = int(payload.get("exp") or 0)
+    if exp and time.time() > exp:
+        return render_template(
+            "error.html",
+            code=410,
+            title="Share Link Expired",
+            message="This shared download link has expired.",
+            is_vercel=IS_VERCEL,
+        ), 410
+
+    ok, safe_name = is_safe_filename(str(payload.get("fn") or ""))
+    owner_id = str(payload.get("oid") or "")
+    if not ok or not owner_id or not _STORAGE.exists(safe_name, owner_id=owner_id):
+        abort(404)
+
+    if _STORAGE.backend_name == "s3":
+        signed_url = _STORAGE.get_download_url(safe_name, owner_id=owner_id)
+        if not signed_url:
+            abort(404)
+        return redirect(signed_url, code=302)
+
+    file_path = _STORAGE.resolve_local_path(safe_name, owner_id=owner_id)
+    if not file_path:
+        abort(404)
+    return send_from_directory(os.path.dirname(file_path), os.path.basename(file_path), as_attachment=True)
 
 
 @app.route("/download_file/<path:filename>")
@@ -2913,6 +3174,8 @@ def download_file(filename):
         if wants_json:
             return jsonify({"success": False, "error": "Invalid filename."}), 400
         abort(400)
+
+    owner_id = _get_owner_id()
 
     if _STORAGE.backend_name == "ephemeral":
         if wants_json:
@@ -2930,14 +3193,14 @@ def download_file(filename):
         ), 503
 
     if _STORAGE.backend_name == "s3":
-        signed_url = _STORAGE.get_download_url(safe_name)
+        signed_url = _STORAGE.get_download_url(safe_name, owner_id=owner_id)
         if not signed_url:
             if wants_json:
                 return jsonify({"success": False, "error": "File is unavailable or expired.", "file_available": False}), 404
             abort(404)
         return redirect(signed_url, code=302)
 
-    full_path = _STORAGE.resolve_local_path(safe_name)
+    full_path = _STORAGE.resolve_local_path(safe_name, owner_id=owner_id)
     if not full_path or not os.path.isfile(full_path):
         if wants_json:
             return jsonify({
@@ -2949,14 +3212,15 @@ def download_file(filename):
             "error.html",
             code=404,
             title="File Unavailable",
-            message="This downloaded file is no longer available or has been deleted. Please search again to re-download it.",
+            message="This downloaded file is no longer available or belongs to another session. Please search again to re-download it.",
             is_vercel=IS_VERCEL,
         ), 404
 
+    as_attachment = request.args.get("inline") != "1"
     return send_from_directory(
         os.path.dirname(full_path),
         safe_name,
-        as_attachment=True,
+        as_attachment=as_attachment,
         download_name=safe_name,
     )
 
@@ -2978,17 +3242,416 @@ def delete_file():
                 base = job["status"].get("file_basename") or ""
                 is_running = bool(job["status"].get("running"))
             if base == safe_name:
-                if is_running:
+                if is_running and job["owner_id"] == owner_id:
                     return jsonify({"success": False, "error": "Cannot delete a file while a download is active."}), 409
                 owners_for_file.add(job["owner_id"])
-    if owners_for_file and owner_id not in owners_for_file:
+    if owners_for_file and owner_id not in owners_for_file and not _STORAGE.exists(safe_name, owner_id=owner_id):
         return jsonify({"success": False, "error": "You do not have permission to delete this file."}), 403
 
-    ok, code, msg = _STORAGE.delete(safe_name)
+    ok, code, msg = _STORAGE.delete(safe_name, owner_id=owner_id)
     if not ok:
         return jsonify({"success": False, "error": msg}), code
-    _invalidate_files_cache()
+    _invalidate_files_cache(owner_id)
     return jsonify({"success": True, "message": msg})
+
+
+# ============================================================
+# WATERMARK REMOVER STUDIO (STRICT PER-ID ISOLATION)
+# ============================================================
+
+_watermark_jobs_lock = Lock()
+_watermark_jobs: dict[str, dict] = {}
+_WATERMARK_DIR = os.path.join("/tmp" if IS_VERCEL else BASE_DIR, "watermark_workspace")
+_MAX_WATERMARK_UPLOAD_BYTES = max(10, int(os.getenv("INFOJOY_MAX_WATERMARK_UPLOAD_MB", "250") or "250")) * 1024 * 1024
+
+
+def _owner_watermark_dir(owner_id: str) -> str:
+    tag = owner_storage_tag(owner_id) or "guest"
+    path = os.path.join(_WATERMARK_DIR, tag)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _snapshot_watermark_job(job: dict) -> dict:
+    with job["lock"]:
+        snap = dict(job["status"])
+    out_path = job.get("output_path") or ""
+    snap["file_available"] = bool(snap.get("completed") and out_path and os.path.isfile(out_path))
+    return snap
+
+
+def _get_owner_watermark_jobs(owner_id: str, limit: int = 20) -> list[dict]:
+    with _watermark_jobs_lock:
+        owned = [j for j in _watermark_jobs.values() if j["owner_id"] == owner_id]
+    owned.sort(key=lambda j: j["created_at"], reverse=True)
+    return [_snapshot_watermark_job(j) for j in owned[:limit]]
+
+
+def _get_watermark_job_for_owner(job_id: str, owner_id: str):
+    if not job_id or not _JOB_ID_RE.fullmatch(job_id):
+        return None, 400, "Invalid watermark job ID."
+    with _watermark_jobs_lock:
+        job = _watermark_jobs.get(job_id)
+    if not job:
+        return None, 404, "Watermark job not found or expired."
+    if job["owner_id"] != owner_id:
+        return None, 403, "You do not have access to this watermark job."
+    return job, 200, None
+
+
+def _run_watermark_job(job_id: str) -> None:
+    with _watermark_jobs_lock:
+        job = _watermark_jobs.get(job_id)
+    if not job:
+        return
+    job_lock = job["lock"]
+    job_status = job["status"]
+    cancel_event = job["cancel_event"]
+
+    def _on_progress(pct: float, msg: str) -> None:
+        with job_lock:
+            job_status["percentage"] = round(float(pct), 1)
+            job_status["message"] = msg
+
+    try:
+        with job_lock:
+            job_status["status"] = "processing"
+            job_status["message"] = "Removing watermark regions..."
+
+        result = remove_authorized_watermark(
+            job["input_path"],
+            job["output_path"],
+            regions=job["regions"],
+            mode=job["mode"],
+            strength=job["strength"],
+            authorized=True,
+            ownership_note=f"owner:{job['owner_id']}",
+            on_progress=_on_progress,
+            cancel_event=cancel_event,
+        )
+        with job_lock:
+            job_status.update({
+                "status": "completed",
+                "running": False,
+                "completed": True,
+                "percentage": 100.0,
+                "bytes_written": result.bytes_written,
+                "regions_applied": result.regions_applied,
+                "message": "Watermark removed successfully.",
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+            })
+    except AuthorizationRequiredError as exc:
+        with job_lock:
+            job_status.update({
+                "status": "failed",
+                "running": False,
+                "completed": False,
+                "error": str(exc),
+                "message": str(exc),
+            })
+    except FFmpegUnavailableError as exc:
+        with job_lock:
+            job_status.update({
+                "status": "failed",
+                "running": False,
+                "completed": False,
+                "error": str(exc),
+                "message": "Server ffmpeg is unavailable; use browser mode.",
+            })
+    except WatermarkToolError as exc:
+        cancelled = cancel_event.is_set() or "cancelled" in str(exc).lower()
+        with job_lock:
+            job_status.update({
+                "status": "cancelled" if cancelled else "failed",
+                "running": False,
+                "completed": False,
+                "cancelled": cancelled,
+                "error": None if cancelled else str(exc),
+                "message": "Cancelled" if cancelled else str(exc),
+            })
+    except Exception as exc:
+        logger.warning("Watermark job %s failed: %s", job_id, exc)
+        with job_lock:
+            job_status.update({
+                "status": "failed",
+                "running": False,
+                "completed": False,
+                "error": str(exc),
+                "message": "Watermark processing failed.",
+            })
+    finally:
+        if job.get("delete_input_after") and job.get("input_path"):
+            try:
+                if os.path.isfile(job["input_path"]):
+                    os.remove(job["input_path"])
+            except OSError:
+                pass
+
+
+@app.route("/watermark")
+def watermark_page():
+    owner_id = _get_owner_id()
+    _, files = _list_downloaded_files(owner_id=owner_id)
+    video_files = [
+        f for f in files
+        if os.path.splitext(f.get("name", ""))[1].lower() in WATERMARK_SUPPORTED_EXTENSIONS
+    ]
+    return render_template(
+        "watermark.html",
+        owner_id=owner_id,
+        short_id=_format_short_owner_id(owner_id),
+        files=video_files,
+        jobs=_get_owner_watermark_jobs(owner_id),
+        server_ffmpeg=is_ffmpeg_available(),
+        preselect_file=request.args.get("file", "").strip(),
+        is_vercel=IS_VERCEL,
+    )
+
+
+@app.route("/api/watermark/capabilities")
+def api_watermark_capabilities():
+    owner_id = _get_owner_id()
+    return jsonify({
+        "success": True,
+        "user_id": owner_id,
+        "short_id": _format_short_owner_id(owner_id),
+        "server_ffmpeg": is_ffmpeg_available(),
+        "browser_studio": True,
+        "supported_extensions": sorted(WATERMARK_SUPPORTED_EXTENSIONS),
+        "modes": [
+            {"id": "delogo", "label": "Smart Delogo (Border Interpolation)"},
+            {"id": "smooth_blur", "label": "Delogo + Smooth Feather Blend"},
+            {"id": "box_blur", "label": "Soft Blur Cover"},
+        ],
+        "max_upload_mb": _MAX_WATERMARK_UPLOAD_BYTES // (1024 * 1024),
+    })
+
+
+@app.route("/api/watermark/jobs")
+def api_watermark_jobs():
+    owner_id = _get_owner_id()
+    _, files = _list_downloaded_files(owner_id=owner_id)
+    video_files = [
+        f for f in files
+        if os.path.splitext(f.get("name", ""))[1].lower() in WATERMARK_SUPPORTED_EXTENSIONS
+    ]
+    return jsonify({
+        "success": True,
+        "user_id": owner_id,
+        "short_id": _format_short_owner_id(owner_id),
+        "server_ffmpeg": is_ffmpeg_available(),
+        "jobs": _get_owner_watermark_jobs(owner_id),
+        "files": video_files,
+    })
+
+
+@app.route("/api/watermark/process", methods=["POST"])
+def api_watermark_process():
+    owner_id = _get_owner_id()
+
+    if request.content_type and "multipart/form-data" in request.content_type.lower():
+        raw_auth = str(request.form.get("authorized") or "").strip().lower()
+        authorized = raw_auth in ("1", "true", "yes", "on")
+        source_filename = str(request.form.get("source_filename") or "").strip()
+        mode = str(request.form.get("mode") or "delogo").strip().lower()
+        strength_raw = request.form.get("strength") or "5"
+        regions_raw = request.form.get("regions") or "[]"
+        try:
+            regions = json.loads(regions_raw)
+        except ValueError:
+            return jsonify({"success": False, "error": "Invalid regions JSON."}), 400
+        uploaded_file = request.files.get("video")
+    else:
+        payload = request.get_json(silent=True) or {}
+        raw_auth = payload.get("authorized")
+        authorized = raw_auth is True or str(raw_auth or "").strip().lower() in ("1", "true", "yes", "on")
+        source_filename = str(payload.get("source_filename") or "").strip()
+        mode = str(payload.get("mode") or "delogo").strip().lower()
+        strength_raw = payload.get("strength") or 5
+        regions = payload.get("regions") or []
+        if not regions and all(k in payload for k in ("x", "y", "width", "height")):
+            regions = [{
+                "x": payload["x"],
+                "y": payload["y"],
+                "width": payload["width"],
+                "height": payload["height"],
+                "start_time": payload.get("start_time"),
+                "end_time": payload.get("end_time"),
+            }]
+        uploaded_file = None
+
+    if not authorized:
+        return jsonify({
+            "success": False,
+            "error": "Please confirm you own or have permission to edit this video before removing watermarks.",
+        }), 400
+
+    if not isinstance(regions, list) or not regions:
+        return jsonify({"success": False, "error": "Select at least one watermark region."}), 400
+
+    try:
+        strength = max(1, min(10, int(strength_raw)))
+    except (TypeError, ValueError):
+        strength = 5
+
+    if mode not in ("delogo", "smooth_blur", "box_blur"):
+        return jsonify({"success": False, "error": "Unsupported watermark removal mode."}), 400
+
+    if not is_ffmpeg_available():
+        return jsonify({
+            "success": False,
+            "ffmpeg_available": False,
+            "use_browser_studio": True,
+            "error": "Server ffmpeg is not installed. Use the Browser Watermark Studio engine for instant local removal.",
+        }), 503
+
+    owner_dir = _owner_watermark_dir(owner_id)
+    job_id = uuid.uuid4().hex
+    delete_input_after = False
+
+    if uploaded_file and uploaded_file.filename:
+        orig_name = os.path.basename(uploaded_file.filename)
+        ext = os.path.splitext(orig_name)[1].lower()
+        if ext not in WATERMARK_SUPPORTED_EXTENSIONS:
+            return jsonify({"success": False, "error": f"Unsupported video format '{ext}'."}), 400
+        safe_base = sanitize_download_filename(os.path.splitext(orig_name)[0], "", extension=ext)
+        input_path = os.path.join(owner_dir, f"in_{job_id[:8]}_{safe_base}")
+        uploaded_file.save(input_path)
+        if os.path.getsize(input_path) > _MAX_WATERMARK_UPLOAD_BYTES:
+            try:
+                os.remove(input_path)
+            except OSError:
+                pass
+            return jsonify({"success": False, "error": "Uploaded video exceeds size limit."}), 413
+        display_name = safe_base
+        delete_input_after = True
+    elif source_filename:
+        ok_name, safe_name = is_safe_filename(source_filename)
+        if not ok_name:
+            return jsonify({"success": False, "error": "Invalid source filename."}), 400
+        resolved = _STORAGE.resolve_local_path(safe_name, owner_id=owner_id)
+        if not resolved or not os.path.isfile(resolved):
+            return jsonify({"success": False, "error": "Video not found in your personal workspace."}), 404
+        input_path = resolved
+        display_name = safe_name
+    else:
+        return jsonify({"success": False, "error": "Choose one of your videos or upload a video file."}), 400
+
+    stem, ext = os.path.splitext(display_name)
+    out_ext = ext if ext.lower() in WATERMARK_SUPPORTED_EXTENSIONS else ".mp4"
+    output_filename = sanitize_download_filename(f"{stem}_clean", "", extension=out_ext)
+    output_path = os.path.join(owner_dir, f"out_{job_id[:8]}_{output_filename}")
+
+    job_lock = Lock()
+    cancel_event = Event()
+    status_dict = {
+        "job_id": job_id,
+        "status": "queued",
+        "running": True,
+        "completed": False,
+        "cancelled": False,
+        "percentage": 0.0,
+        "source_name": display_name,
+        "output_filename": output_filename,
+        "mode": mode,
+        "regions_count": len(regions),
+        "bytes_written": 0,
+        "error": None,
+        "message": "Queued for watermark removal...",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "completed_at": "",
+    }
+    job_entry = {
+        "id": job_id,
+        "owner_id": owner_id,
+        "lock": job_lock,
+        "status": status_dict,
+        "cancel_event": cancel_event,
+        "input_path": input_path,
+        "output_path": output_path,
+        "regions": regions,
+        "mode": mode,
+        "strength": strength,
+        "delete_input_after": delete_input_after,
+        "created_at": time.time(),
+    }
+
+    with _watermark_jobs_lock:
+        _watermark_jobs[job_id] = job_entry
+
+    Thread(target=_run_watermark_job, args=(job_id,), name=f"infojoy-wm-{job_id[:8]}", daemon=True).start()
+    return jsonify({
+        "success": True,
+        "job_id": job_id,
+        "user_id": owner_id,
+        "job": _snapshot_watermark_job(job_entry),
+    })
+
+
+@app.route("/api/watermark/status")
+def api_watermark_status():
+    owner_id = _get_owner_id()
+    job_id = request.args.get("job_id", "").strip()
+    job, code, err = _get_watermark_job_for_owner(job_id, owner_id)
+    if err:
+        return jsonify({"success": False, "error": err}), code
+    return jsonify({"success": True, "job": _snapshot_watermark_job(job)})
+
+
+@app.route("/api/watermark/cancel", methods=["POST"])
+def api_watermark_cancel():
+    owner_id = _get_owner_id()
+    payload = request.get_json(silent=True) or {}
+    job_id = str(payload.get("job_id") or "").strip()
+    job, code, err = _get_watermark_job_for_owner(job_id, owner_id)
+    if err:
+        return jsonify({"success": False, "error": err}), code
+    job["cancel_event"].set()
+    with job["lock"]:
+        if job["status"].get("running"):
+            job["status"]["status"] = "cancelling"
+            job["status"]["message"] = "Cancelling..."
+    return jsonify({"success": True, "job_id": job_id})
+
+
+@app.route("/api/watermark/download/<job_id>")
+def api_watermark_download(job_id):
+    owner_id = _get_owner_id()
+    job, code, err = _get_watermark_job_for_owner(job_id, owner_id)
+    if err:
+        return jsonify({"success": False, "error": err}), code
+    out_path = job.get("output_path") or ""
+    if not out_path or not os.path.isfile(out_path):
+        return jsonify({"success": False, "error": "Processed file not available."}), 404
+    as_attachment = request.args.get("inline") != "1"
+    return send_from_directory(
+        os.path.dirname(out_path),
+        os.path.basename(out_path),
+        as_attachment=as_attachment,
+        download_name=job["status"].get("output_filename") or os.path.basename(out_path),
+    )
+
+
+@app.route("/api/watermark/delete", methods=["POST"])
+def api_watermark_delete():
+    owner_id = _get_owner_id()
+    payload = request.get_json(silent=True) or {}
+    job_id = str(payload.get("job_id") or "").strip()
+    job, code, err = _get_watermark_job_for_owner(job_id, owner_id)
+    if err:
+        return jsonify({"success": False, "error": err}), code
+    with job["lock"]:
+        if job["status"].get("running"):
+            return jsonify({"success": False, "error": "Cancel the active job before deleting it."}), 409
+    with _watermark_jobs_lock:
+        _watermark_jobs.pop(job_id, None)
+    out_path = job.get("output_path") or ""
+    if out_path and os.path.isfile(out_path):
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+    return jsonify({"success": True})
 
 
 # ============================================================

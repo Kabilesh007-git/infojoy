@@ -5,7 +5,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#070910">
+    <meta name="theme-color" content="#08090C">
     <title>INFOJOY | {{ movie }}</title>
     <meta name="description" content="Explore details, trailer, and download options for {{ movie }} on INFOJOY — Infinity of Joy.">
     <meta name="robots" content="noindex, nofollow">
@@ -13,12 +13,13 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
 
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=76">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style3.css') }}?v=76">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=76">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style3.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/infojoy-platform.css') }}?v=81">
 </head>
 
 <body>
@@ -231,6 +232,39 @@
                 </div>
                 {% endif %}
 
+                <!-- DIRECT SHARE & LINK BAR -->
+                <div class="download-buttons" style="margin-top: 18px; margin-bottom: 12px;">
+                    <button
+                        type="button"
+                        class="utility-btn"
+                        id="copyMovieLinkBtn"
+                        data-copy-link="{% if catalog_item %}/movie/{{ catalog_item.id }}{% else %}{{ request.path }}{% endif %}"
+                    >
+                        <span>Copy Link</span>
+                    </button>
+
+                    <button
+                        type="button"
+                        class="utility-btn"
+                        id="shareMovieBtn"
+                        data-title="{{ movie }}"
+                        data-share-trigger
+                        data-native-first
+                        data-share-title="{{ movie }}"
+                        data-share-details="{{ details.get('Genres', 'INFOJOY Cinema') }}"
+                        data-share-poster="{{ poster or '/static/images/favicon.svg' }}"
+                        data-share-url="{% if catalog_item %}/movie/{{ catalog_item.id }}{% else %}{{ request.path }}{% endif %}"
+                    >
+                        <span>Share</span>
+                    </button>
+
+                    {% if catalog_item %}
+                    <a href="/movie/{{ catalog_item.id }}" class="utility-btn" id="openMovieLinkBtn">
+                        <span>Open Link</span>
+                    </a>
+                    {% endif %}
+                </div>
+
                 <!-- DOWNLOAD COMMAND CENTER (Shown when resolved via /select_quality) -->
                 {% if details_token %}
                 <div class="download-section" id="downloadCard" data-is-vercel="{{ 'true' if is_vercel else 'false' }}">
@@ -306,10 +340,6 @@
                             <span>Save to Device</span>
                         </a>
                         {% endif %}
-
-                        <button type="button" class="utility-btn" id="shareMovieBtn" data-title="{{ movie }}">
-                            <span>Share</span>
-                        </button>
                     </div>
                 </div>
                 {% endif %}
@@ -386,10 +416,10 @@
     {% include "_download_dock.html" %}
     <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" defer></script>
     <script src="https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js" defer></script>
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=76" defer></script>
-    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=76" defer></script>
-    <script src="{{ url_for('static', filename='js/video-player.js') }}?v=76" defer></script>
-    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=76" defer></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=80" defer></script>
+    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=80" defer></script>
+    <script src="{{ url_for('static', filename='js/video-player.js') }}?v=80" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=80" defer></script>
     <script>
         const IS_VERCEL = {{ 'true' if is_vercel else 'false' }};
         const RAW_MOVIE_NAME = {{ (movie or 'movie') | tojson }};
@@ -436,21 +466,6 @@
                 if (seasonResolveInput) {
                     seasonResolveInput.value = `${RAW_MOVIE_NAME} Season ${sNum}`;
                 }
-            });
-        }
-
-        const shareMovieBtn = document.getElementById("shareMovieBtn");
-        if (shareMovieBtn) {
-            shareMovieBtn.addEventListener("click", async function () {
-                const title = this.dataset.title || "INFOJOY Movie";
-                const link = window.location.href;
-                if (navigator.share) {
-                    try {
-                        await navigator.share({ title: `INFOJOY — ${title}`, text: `Watch ${title} on INFOJOY`, url: link });
-                        return;
-                    } catch (err) { if (err && err.name === "AbortError") return; }
-                }
-                try { await navigator.clipboard.writeText(link); showToast("Link copied to clipboard!"); } catch (e) {}
             });
         }
 

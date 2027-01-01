@@ -5,7 +5,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="theme-color" content="#070910">
+    <meta name="theme-color" content="#08090C">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>INFOJOY — Infinity of Joy | Official Movie &amp; Series Platform</title>
@@ -82,15 +82,37 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
 
     <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=76">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=76">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=76">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/infojoy-platform.css') }}?v=81">
 </head>
 
 <body>
+    <!-- 3D CINEMATIC INTRO (first visit per session, respects reduced-motion) -->
+    <div id="cinemaIntro" class="cinema-intro" role="dialog" aria-label="INFOJOY Introduction">
+        <div class="cinema-intro-stage">
+            <div class="cinema-intro-beam" aria-hidden="true"></div>
+            <div class="cinema-intro-logo">INFO<span>JOY</span></div>
+            <div class="cinema-intro-tagline">Infinity of Joy</div>
+        </div>
+        <button type="button" id="skipCinemaIntro" class="cinema-intro-skip">Skip Intro</button>
+    </div>
+    <script>
+        (function () {
+            try {
+                var rm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                if (rm || sessionStorage.getItem("infojoy_intro_seen") === "1") {
+                    var el = document.getElementById("cinemaIntro");
+                    if (el) el.style.display = "none";
+                }
+            } catch (_) {}
+        })();
+    </script>
+
     <div class="ambient ambient-purple" aria-hidden="true"></div>
     <div class="ambient ambient-cyan" aria-hidden="true"></div>
 
@@ -284,9 +306,9 @@
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
     {% include "_download_dock.html" %}
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=76" defer></script>
-    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=76" defer></script>
-    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=76" defer></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=80" defer></script>
+    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=80" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=80" defer></script>
     <script>
         (function () {
             const HERO_DATA = {{ hero_items | tojson }};

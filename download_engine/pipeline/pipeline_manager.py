@@ -20,8 +20,9 @@ from download_engine.pipeline.stage_3 import DownloadPageStage
 from download_engine.pipeline.stage_4 import ResourceReferenceStage
 from download_engine.pipeline.stage_5 import MediaValidationStage, ProviderAdapter
 from download_engine.pipeline.stage_base import PipelineStage, StageResult, UrlValidator
+from logging_utils import get_logger, log_error, log_event, sanitize_url_for_log
 
-logger = logging.getLogger("infojoy.pipeline.manager")
+logger = get_logger("infojoy.pipeline.manager")
 
 _PIPELINE_STAGE_NAMES = {
     1: "Source Page",
@@ -139,12 +140,31 @@ class PipelineManager:
         on_progress: Callable[[list[dict[str, Any]], int | None], None] | None = None,
     ) -> PipelineExecutionResult:
         """Execute all five stages sequentially, stopping immediately on failure or cancellation."""
+        log_event(
+            logger,
+            logging.INFO,
+            "PIPELINE",
+            "MANAGER",
+            "Starting pipeline | source_url=%s | quality=%s | authorized=%s",
+            sanitize_url_for_log(source_url),
+            preferred_quality or "auto",
+            authorized_provider,
+        )
         cache_key = f"{source_url}||{preferred_quality.lower()}"
         if use_cache and self._cache_ttl > 0:
             with self._cache_lock:
                 entry = self._cache.get(cache_key)
                 if entry and (time.monotonic() < entry[0]):
                     cached = entry[1]
+                    log_event(
+                        logger,
+                        logging.INFO,
+                        "PIPELINE",
+                        "MANAGER",
+                        "Cache hit for source_url=%s | status=%s",
+                        sanitize_url_for_log(source_url),
+                        cached.status,
+                    )
                     return PipelineExecutionResult(
                         source_url=cached.source_url,
                         status=cached.status,
@@ -235,6 +255,15 @@ class PipelineManager:
                     exec_result.failed_stage = stage.stage_number
                     exec_result.error_code = res.error_code or stage.stage_error_code.value
                     exec_result.error = res.error or f"Stage {stage.stage_number} did not return a valid resource."
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "PIPELINE",
+                        f"STAGE {stage.stage_number}",
+                        "Pipeline halted | error_code=%s | error=%s",
+                        exec_result.error_code,
+                        exec_result.error,
+                    )
                     return exec_result
 
                 current_url = res.next_resource
@@ -258,6 +287,18 @@ class PipelineManager:
 
             exec_result.status = "completed"
             exec_result.resolved_media_url = current_url
+            total_ms = (time.perf_counter() - t0) * 1000.0
+            log_event(
+                logger,
+                logging.INFO,
+                "PIPELINE",
+                "MANAGER",
+                "Pipeline completed | movie=%s | quality=%s | time=%.1fms | media_url=%s",
+                movie_meta.name or "Unknown",
+                movie_meta.quality or "Unknown",
+                total_ms,
+                sanitize_url_for_log(current_url, is_private_download=True),
+            )
 
             if use_cache and self._cache_ttl > 0:
                 with self._cache_lock:
@@ -266,6 +307,15 @@ class PipelineManager:
 
         except DownloadEngineError as exc:
             failed_stage = exc.failed_stage or 0
+            log_error(
+                logger,
+                "PIPELINE",
+                f"STAGE {failed_stage}" if failed_stage else "MANAGER",
+                exc,
+                message=f"Pipeline aborted [{exc.code.value}]",
+                url=exc.resource_url or exc.source_url or source_url,
+                is_private=(failed_stage >= 4),
+            )
             for rec in stage_records:
                 if rec["stage"] == failed_stage or rec["status"] in ("processing", "running"):
                     rec["status"] = "cancelled" if exc.code == DownloadErrorCode.DOWNLOAD_CANCELLED else "failed"
@@ -283,7 +333,7 @@ class PipelineManager:
             return exec_result
 
         except Exception as exc:
-            logger.exception("Unexpected pipeline failure for %s", source_url)
+            log_error(logger, "PIPELINE", "MANAGER", exc, message="Unexpected pipeline failure", url=source_url)
             for rec in stage_records:
                 if rec["status"] == "processing":
                     rec["status"] = "failed"

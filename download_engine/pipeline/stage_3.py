@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Any
 
 from download_engine.errors import DownloadEngineError, DownloadErrorCode
 from download_engine.pipeline.stage_base import PipelineStage, StageResult, parse_html_page
+from logging_utils import get_logger, log_event, log_extracted_url
+
+logger = get_logger("infojoy.pipeline")
 
 
 class DownloadPageStage(PipelineStage):
@@ -26,6 +30,7 @@ class DownloadPageStage(PipelineStage):
         final_url, html_text = self._fetch_html(input_url, cancel_event=cancel_event)
         title, meta, links = parse_html_page(html_text, final_url)
 
+        log_event(logger, logging.INFO, "PIPELINE", "STAGE 3", "Processing download page | title=%r | links=%d", title, len(links))
         next_resource = meta.get("infojoy:resource") or meta.get("og:video") or meta.get("infojoy:next")
         if not next_resource:
             for link in links:
@@ -45,6 +50,7 @@ class DownloadPageStage(PipelineStage):
                 resource_url=final_url,
             )
 
+        log_extracted_url(logger, "STAGE 3", "resource_reference_url", next_resource)
         return StageResult(
             stage=3,
             name=self.stage_name,

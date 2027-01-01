@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from typing import Any
 
 from download_engine.errors import DownloadEngineError, DownloadErrorCode
 from download_engine.pipeline.stage_base import PipelineStage, StageResult, parse_html_page
+from logging_utils import get_logger, log_event, log_extracted_url
+
+logger = get_logger("infojoy.pipeline")
 
 _QUALITY_PATTERN = re.compile(r"\b(2160p|4k|1440p|1080p|720p|480p|360p)\b", re.IGNORECASE)
 
@@ -37,6 +41,15 @@ class QualityPageStage(PipelineStage):
                 if q not in qualities:
                     qualities.append(q)
 
+        log_event(
+            logger,
+            logging.INFO,
+            "PIPELINE",
+            "STAGE 2",
+            "Extracting movie quality links | found=%s | preferred=%s",
+            qualities or "none",
+            context.get("preferred_quality") or "auto",
+        )
         preferred = str(context.get("preferred_quality") or "").strip().lower()
         next_resource = meta.get("infojoy:next")
         if not next_resource and preferred:
@@ -62,6 +75,7 @@ class QualityPageStage(PipelineStage):
                 resource_url=final_url,
             )
 
+        log_extracted_url(logger, "STAGE 2", "download_page_url", next_resource)
         return StageResult(
             stage=2,
             name=self.stage_name,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from typing import Any
@@ -9,6 +10,9 @@ from urllib.parse import urlparse
 
 from download_engine.errors import DownloadEngineError, DownloadErrorCode
 from download_engine.pipeline.stage_base import PipelineStage, StageResult
+from logging_utils import get_logger, log_event
+
+logger = get_logger("infojoy.pipeline")
 
 _REFERENCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
@@ -90,6 +94,16 @@ class ResourceReferenceStage(PipelineStage):
         context["reference_id"] = raw_ref_id
         context["stage4_host"] = parsed.hostname
         context.setdefault("direct_media_url", input_url)
+        log_event(
+            logger,
+            logging.INFO,
+            "PIPELINE",
+            "STAGE 4",
+            "Resolving final download source | reference_id=%s | host=%s | path=%s",
+            raw_ref_id,
+            parsed.hostname,
+            parsed.path,
+        )
 
         return StageResult(
             stage=4,

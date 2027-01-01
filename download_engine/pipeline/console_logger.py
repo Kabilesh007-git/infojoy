@@ -2,23 +2,10 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from download_engine.pipeline.movie_metadata import MovieMetadata
-
-_SENSITIVE_PARAM_RE = re.compile(
-    r"([?&](?:token|t|sig|signature|auth|authorization|cookie|key|secret|password)=)[^&\s]+",
-    re.IGNORECASE,
-)
-
-
-def redact_sensitive(text: str) -> str:
-    """Redact tokens, cookies, auth headers, and sensitive query parameters."""
-    if not text:
-        return ""
-    cleaned = _SENSITIVE_PARAM_RE.sub(r"\1[REDACTED]", str(text))
-    return cleaned
+from logging_utils import redact_sensitive
 
 
 def format_pipeline_status_block(

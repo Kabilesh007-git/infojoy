@@ -9,7 +9,9 @@ import time
 
 import aiohttp
 
-logger = logging.getLogger("infojoy.discovery")
+from logging_utils import get_logger, log_error, log_event, log_extracted_url, log_http_request, log_http_response, sanitize_url_for_log
+
+logger = get_logger("infojoy.discovery")
 
 # Pre-compiled patterns for fast scanning across dozens of pages
 _RE_TAGS = re.compile(r"<[^>]+>")
@@ -200,11 +202,22 @@ class RequestGenerator:
                     sock_read=2.0,
                 )
 
+                log_http_request(logger, "GET", url, module_tag="DISCOVERY", stage_tag="REQUEST_GEN", level=logging.DEBUG)
                 async with session.get(
                     url,
                     timeout=timeout,
                     allow_redirects=True,
                 ) as response:
+                    log_http_response(
+                        logger,
+                        "GET",
+                        url,
+                        response.status,
+                        final_url=str(response.url) if getattr(response, "url", None) else None,
+                        module_tag="DISCOVERY",
+                        stage_tag="REQUEST_GEN",
+                        level=logging.DEBUG,
+                    )
                     if response.status != 200:
                         return None
 
@@ -247,9 +260,20 @@ class RequestGenerator:
 
             except asyncio.CancelledError:
                 raise
-            except (asyncio.TimeoutError, aiohttp.ClientError):
+            except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
+                log_event(
+                    logger,
+                    logging.DEBUG,
+                    "DISCOVERY",
+                    "REQUEST_GEN",
+                    "Candidate check failed (%s) for %s: %s",
+                    type(exc).__name__,
+                    sanitize_url_for_log(url),
+                    exc,
+                )
                 return None
-            except Exception:
+            except Exception as exc:
+                log_error(logger, "DISCOVERY", "REQUEST_GEN", exc, message="Unexpected error checking candidate URL", url=url, level=logging.DEBUG)
                 return None
 
     async def _run_search_with_session(self, session):
@@ -309,7 +333,16 @@ class RequestGenerator:
 
         if not self.results:
             elapsed = time.perf_counter() - start_time
-            logger.debug("Discovery miss for '%s' in %.2fs", self.movie_name, elapsed)
+            log_event(
+                logger,
+                logging.INFO,
+                "DISCOVERY",
+                "REQUEST_GEN",
+                "Discovery miss | movie=%s | candidates=%d | time=%.2fs",
+                self.movie_name,
+                len(urls),
+                elapsed,
+            )
             return None
 
         dated_results = [item for item in self.results if item["updated"] is not None]
@@ -333,7 +366,18 @@ class RequestGenerator:
         self.result = self.result_url
 
         elapsed = time.perf_counter() - start_time
-        logger.debug("Discovery hit '%s' -> %s (%s) in %.2fs", self.movie_name, self.result_url, self.year, elapsed)
+        log_extracted_url(logger, "REQUEST_GEN", "source_url", self.result_url, module_tag="DISCOVERY")
+        log_event(
+            logger,
+            logging.INFO,
+            "DISCOVERY",
+            "REQUEST_GEN",
+            "Discovery hit | movie=%s | year=%s | matches=%d | time=%.2fs",
+            self.movie_name,
+            self.year or "Unknown",
+            len(sorted_results),
+            elapsed,
+        )
         return self.result
 
     async def search(self, session=None):
@@ -351,9 +395,19 @@ class RequestGenerator:
             return await self._run_search_with_session(temp_session)
 
     def start(self):
+        log_event(
+            logger,
+            logging.INFO,
+            "DISCOVERY",
+            "REQUEST_GEN",
+            "START RequestGenerator.start(movie=%r, base_url=%s)",
+            self.movie_name,
+            sanitize_url_for_log(self.url),
+        )
+        t0 = time.perf_counter()
         acquired = _GLOBAL_SEARCH_GATE.acquire(timeout=_SEARCH_GATE_TIMEOUT)
         if not acquired:
-            logger.warning("Discovery concurrency limit reached for '%s'", self.movie_name)
+            log_event(logger, logging.WARNING, "DISCOVERY", "REQUEST_GEN", "Discovery concurrency limit reached for '%s'", self.movie_name)
             self.result = None
             return None
 
@@ -362,9 +416,19 @@ class RequestGenerator:
                 lambda sess: self._run_search_with_session(sess),
                 timeout=30.0,
             )
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            log_event(
+                logger,
+                logging.INFO,
+                "DISCOVERY",
+                "REQUEST_GEN",
+                "DONE RequestGenerator.start | status=%s | time=%.1fms",
+                "found" if self.result else "not_found",
+                elapsed_ms,
+            )
             return self.result
         except Exception as exc:
-            logger.warning("Discovery runner error for '%s': %s", self.movie_name, exc)
+            log_error(logger, "DISCOVERY", "REQUEST_GEN", exc, message=f"Discovery runner error for '{self.movie_name}'", url=self.url, level=logging.WARNING)
             self.result = None
             return None
         finally:

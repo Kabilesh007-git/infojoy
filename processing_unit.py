@@ -15,8 +15,18 @@ from requests.adapters import HTTPAdapter
 
 from dow_process import down
 from extract import ExtractBG
+from logging_utils import (
+    get_logger,
+    log_error,
+    log_event,
+    log_extracted_url,
+    log_http_request,
+    log_http_response,
+    log_redirect,
+    sanitize_url_for_log,
+)
 
-logger = logging.getLogger("infojoy.processor")
+logger = get_logger("infojoy.processor")
 
 # Stage 4 URLs look like https://view.kollyview.xyz/open/file/104773.
 # Only the numeric id is used. The download.moviespage.xyz/download/file/{id}
@@ -249,7 +259,22 @@ class request_generator:
         for attempt in range(3):
             try:
                 _record_stat("upstream_requests")
+                log_http_request(logger, "GET", url)
+                t_req = time.perf_counter()
                 resp = self.session.get(url, timeout=_REQUEST_TIMEOUT)
+                elapsed_ms = (time.perf_counter() - t_req) * 1000.0
+                for hop_idx, h_resp in enumerate(getattr(resp, "history", []) or [], start=1):
+                    loc = h_resp.headers.get("Location") or getattr(h_resp, "url", "")
+                    if loc:
+                        log_redirect(logger, getattr(h_resp, "url", url), loc, h_resp.status_code, hop=hop_idx)
+                log_http_response(
+                    logger,
+                    "GET",
+                    url,
+                    resp.status_code,
+                    elapsed_ms=elapsed_ms,
+                    final_url=getattr(resp, "url", None),
+                )
                 if resp.status_code in (429, 500, 502, 503, 504):
                     if attempt < 2:
                         retry_after = resp.headers.get("Retry-After", "").strip()
@@ -316,15 +341,27 @@ class request_generator:
 
     def stage1(self):
         self.start_time = time.time()
+        log_event(
+            logger,
+            logging.INFO,
+            "PIPELINE",
+            "STAGE 1",
+            "START request_generator.stage1(movie=%r, quality=%r)",
+            self.movie_name,
+            self.quality or "auto",
+        )
 
         cache_key = self.movie_name.lower().strip()
         cached = _cache_get(_STAGE1_CACHE, cache_key)
         if cached is _MISS:
             _record_stat("stage1_hits")
+            log_event(logger, logging.INFO, "PIPELINE", "STAGE 1", "DONE stage1 | cache=miss_negative | status=failed")
             return False
         if cached is not None:
             _record_stat("stage1_hits")
-            return self._hydrate_stage1_from_cache(cached)
+            ok = self._hydrate_stage1_from_cache(cached)
+            log_event(logger, logging.INFO, "PIPELINE", "STAGE 1", "DONE stage1 | cache=hit | status=%s | qualities=%s", "success" if ok else "failed", self.count)
+            return ok
 
         flight_key = ("stage1", cache_key)
         is_leader, event = _acquire_singleflight(flight_key)
@@ -373,6 +410,7 @@ class request_generator:
                 return False
 
             self.link1 = extract.get("href")
+            log_extracted_url(logger, "STAGE 1", "quality_page_link1", self.link1)
 
             for item in soup.select("ul.movie-info li"):
                 key = item.select_one("strong")
@@ -441,6 +479,17 @@ class request_generator:
             return stage2_ok
         finally:
             _release_singleflight(flight_key, event)
+            elapsed_ms = (time.time() - self.start_time) * 1000.0
+            log_event(
+                logger,
+                logging.INFO,
+                "PIPELINE",
+                "STAGE 1",
+                "DONE request_generator.stage1 | movie=%r | time=%.1fms | qualities=%d",
+                self.movie_name,
+                elapsed_ms,
+                len(self.count),
+            )
 
     # --------------------------------------------------
     # STAGE 2
@@ -451,11 +500,12 @@ class request_generator:
             return False
 
         url = link1 if link1.startswith("http") else self.base_url + link1.lstrip("/")
+        log_event(logger, logging.INFO, "PIPELINE", "STAGE 2", "Extracting movie quality links | url=%s", sanitize_url_for_log(url))
 
         try:
             content = self._fetch_html(url)
         except requests.RequestException as e:
-            logger.warning("Stage 2 request failed: %s", e)
+            log_error(logger, "PIPELINE", "STAGE 2", e, message="Stage 2 request failed", url=url, level=logging.WARNING)
             return False
 
         soup = _make_soup(content)
@@ -470,6 +520,7 @@ class request_generator:
             if text:
                 self.count.append(text)
 
+        log_event(logger, logging.INFO, "PIPELINE", "STAGE 2", "DONE stage2 | qualities=%s", self.count)
         return bool(self.count)
 
     # --------------------------------------------------
@@ -481,6 +532,15 @@ class request_generator:
             self.start_time = time.time()
 
         wanted_quality = str(self.quality).lower().strip()
+        log_event(
+            logger,
+            logging.INFO,
+            "PIPELINE",
+            "MANAGER",
+            "START continue_process(movie=%r, quality=%r)",
+            self.movie_name,
+            wanted_quality or "auto",
+        )
 
         if not self.links:
             return False
@@ -494,7 +554,9 @@ class request_generator:
                 break
 
         if self.link2 is None:
+            log_event(logger, logging.WARNING, "PIPELINE", "STAGE 2", "Requested quality %r not found in %s", wanted_quality, self.count)
             return False
+        log_extracted_url(logger, "STAGE 2", "selected_quality_link2", self.link2)
 
         cache_key = (self.movie_name.lower().strip(), wanted_quality, self.link2)
         cached = _cache_get(_STAGE3_CACHE, cache_key)
@@ -588,20 +650,23 @@ class request_generator:
             return False
 
         url = link2 if link2.startswith("http") else self.base_url + link2.lstrip("/")
+        log_event(logger, logging.INFO, "PIPELINE", "STAGE 3", "Processing download page | url=%s", sanitize_url_for_log(url))
 
         try:
             content = self._fetch_html(url)
         except requests.RequestException as e:
-            logger.warning("Stage 3 request failed: %s", e)
+            log_error(logger, "PIPELINE", "STAGE 3", e, message="Stage 3 request failed", url=url, level=logging.WARNING)
             return False
 
         soup = _make_soup(content)
 
         dd_link = soup.select_one("div.left a[href]") or soup.select_one("div.dlink a[href]")
         if not dd_link:
+            log_event(logger, logging.WARNING, "PIPELINE", "STAGE 3", "No download link found on stage 3 page: %s", sanitize_url_for_log(url))
             return False
 
         self.link3 = dd_link.get("href")
+        log_extracted_url(logger, "STAGE 3", "link3", self.link3)
 
         for item in soup.select("div.left li"):
             text = item.get_text(" ", strip=True)
@@ -638,16 +703,18 @@ class request_generator:
             return False
 
         url = link3 if link3.startswith("http") else self.base_url + link3.lstrip("/")
+        log_event(logger, logging.INFO, "PIPELINE", "STAGE 4", "Resolving final download source | url=%s", sanitize_url_for_log(url))
 
         direct_page = self._stage5_page_from_reference(url)
         if direct_page:
             self.link4 = direct_page
+            log_extracted_url(logger, "STAGE 4", "stage5_page_url", self.link4)
             return self.stage5(self.link4)
 
         try:
             content = self._fetch_html(url)
         except requests.RequestException as e:
-            logger.warning("Stage 4 request failed: %s", e)
+            log_error(logger, "PIPELINE", "STAGE 4", e, message="Stage 4 request failed", url=url, level=logging.WARNING)
             return False
 
         soup = _make_soup(content)
@@ -668,6 +735,7 @@ class request_generator:
 
         href = dlink.get("href") or ""
         self.link4 = self._stage5_page_from_reference(href) or href
+        log_extracted_url(logger, "STAGE 4", "stage5_target_link4", self.link4)
 
         return self.stage5(self.link4)
 
@@ -720,6 +788,18 @@ class request_generator:
             "message": resolved_msg,
         }
         self.last_error = err_info
+        log_event(
+            logger,
+            logging.WARNING,
+            "PIPELINE",
+            f"STAGE {stage}",
+            "Stage error [%s] (origin=%s, status=%s): %s | url=%s",
+            resolved_code,
+            resolved_origin,
+            status_code,
+            resolved_msg,
+            sanitize_url_for_log(url, is_private_download=(stage >= 4)),
+        )
         return err_info
 
     # --------------------------------------------------
@@ -730,6 +810,14 @@ class request_generator:
         if not link4:
             self._record_stage_error(5, "", code="MISSING_STAGE_URL", message="Stage 5 URL is empty.", origin="application")
             return False
+        log_event(
+            logger,
+            logging.INFO,
+            "PIPELINE",
+            "STAGE 5",
+            "Preparing downloader | stage5_url=%s",
+            sanitize_url_for_log(link4, is_private_download=True),
+        )
 
         safe_ok, safe_reason = validate_safe_url(link4, resolve_dns=False)
         if not safe_ok:
@@ -798,6 +886,8 @@ class request_generator:
 
         self.f_link = raw_href
         self.last_error = None
+        if self.f_link:
+            log_extracted_url(logger, "STAGE 5", "final_download_url", self.f_link, is_private=True)
         return bool(self.f_link)
 
 

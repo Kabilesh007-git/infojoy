@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict, dataclass, field
 from typing import Any
+
+from logging_utils import get_logger, log_event
+
+logger = get_logger("infojoy.metadata_resolver")
 
 
 @dataclass
@@ -55,6 +60,19 @@ class MovieMetadata:
                         setattr(self, key, items)
                 else:
                     setattr(self, key, val)
+        if updates:
+            log_event(
+                logger,
+                logging.DEBUG,
+                "METADATA",
+                "MOVIE_META",
+                "Merged movie metadata | name=%s | year=%s | quality=%s | format=%s | size=%s",
+                self.name or "Unknown",
+                self.year or "Unknown",
+                self.quality or "Unknown",
+                self.file_format or "Unknown",
+                self.file_size if self.file_size is not None else "Unknown",
+            )
         return self
 
     def to_dict(self) -> dict[str, Any]:

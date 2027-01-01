@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#08090C">
+    <title>INFOJOY — Watermark Remover Studio</title>
+    <meta name="description" content="Authorized interactive video watermark remover with live frame preview and per-user session isolation.">
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="canonical" href="{{ site_url }}/watermark">
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+
+    <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/redesign.css') }}?v=80">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/infojoy-platform.css') }}?v=81">
+</head>
+
+<body>
+    <div class="ambient ambient-purple" aria-hidden="true"></div>
+    <div class="ambient ambient-cyan" aria-hidden="true"></div>
+
+    {% set active_page = 'watermark' %}
+    {% include "_header.html" %}
+
+    <main class="wm-page">
+        <div class="wm-header">
+            <div>
+                <span class="section-label">Authorized Video Editor</span>
+                <h1>Watermark <span class="gradient-text">Remover Studio</span></h1>
+                <p class="page-subheading">Draw one or more watermark boxes directly over your video, preview the clean interpolation live, and export without leaving your isolated session.</p>
+            </div>
+
+            <div class="wm-id-banner">
+                <span class="session-id-dot" aria-hidden="true"></span>
+                <span>Isolated ID:</span>
+                <code data-session-short-id>{{ 'ID: ' + short_id if short_id else 'ID: ...' }}</code>
+            </div>
+        </div>
+
+        <div class="wm-layout">
+            <!-- LEFT: INTERACTIVE VIDEO CANVAS -->
+            <section class="wm-card" aria-label="Video frame editor">
+                <div class="wm-stage-wrap" id="wmStageWrap">
+                    <video id="wmVideo" playsinline preload="metadata" crossorigin="anonymous" muted></video>
+                    <canvas id="wmPreviewCanvas" hidden></canvas>
+                    <canvas id="wmOverlayCanvas"></canvas>
+                    <div class="wm-stage-placeholder" id="wmPlaceholder">
+                        <p style="font-weight:700; color:#fff; margin-bottom:6px;">Select or drop a video to begin</p>
+                        <p>Drag across any watermark on the frame to mark its removal region.</p>
+                    </div>
+                </div>
+
+                <div class="wm-transport">
+                    <button type="button" class="wm-chip-btn" id="wmPlayPauseBtn" disabled>Play</button>
+                    <input type="range" id="wmSeekSlider" min="0" max="100" step="0.05" value="0" disabled aria-label="Video timeline">
+                    <span id="wmTimeDisplay" style="font-family:var(--font-mono); font-size:12px; color:var(--text-secondary);">00:00 / 00:00</span>
+                    <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer;">
+                        <input type="checkbox" id="wmLivePreviewToggle" checked>
+                        <span>Live Removal Preview</span>
+                    </label>
+                </div>
+
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                    <div class="wm-presets" aria-label="Quick watermark corner presets">
+                        <button type="button" class="wm-chip-btn" data-preset="top_left">+ Top-Left</button>
+                        <button type="button" class="wm-chip-btn" data-preset="top_right">+ Top-Right</button>
+                        <button type="button" class="wm-chip-btn" data-preset="bottom_left">+ Bottom-Left</button>
+                        <button type="button" class="wm-chip-btn" data-preset="bottom_right">+ Bottom-Right</button>
+                        <button type="button" class="wm-chip-btn" data-preset="center">+ Center</button>
+                        <button type="button" class="wm-chip-btn" id="wmClearRegionsBtn">Clear Boxes</button>
+                    </div>
+                    <span id="wmResolutionLabel" style="font-family:var(--font-mono); font-size:12px; color:var(--text-muted);">No video loaded</span>
+                </div>
+
+                <!-- RESULT PLAYER (SHOWN AFTER EXPORT) -->
+                <div id="wmResultPanel" style="display:none; border-top:1px solid var(--border-subtle); padding-top:16px; gap:12px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                        <h2 style="font-size:16px;">Cleaned Video Ready</h2>
+                        <a id="wmDownloadOutputBtn" href="#" download="cleaned_video.webm" class="primary-button" style="min-height:38px; padding:8px 16px; font-size:13px;">
+                            <span>Download Cleaned Video</span>
+                        </a>
+                    </div>
+                    <video id="wmResultVideo" controls playsinline style="width:100%; max-height:340px; border-radius:12px; background:#000; border:1px solid var(--border-subtle);"></video>
+                </div>
+            </section>
+
+            <!-- RIGHT: SOURCE, REGIONS & EXPORT CONTROLS -->
+            <aside class="wm-card" aria-label="Watermark controls">
+                <div class="wm-field-group">
+                    <label for="wmFileInput">1. Video Source (Private to Your ID)</label>
+                    <div class="wm-dropzone" id="wmDropzone" tabindex="0" role="button" aria-label="Choose or drop video file">
+                        <strong style="color:#fff; display:block; margin-bottom:4px;">Drop local video here or click to browse</strong>
+                        <span>MP4, WebM, MOV, MKV, AVI &bull; Original file is always preserved</span>
+                        <input type="file" id="wmFileInput" accept="video/*,.mp4,.mkv,.mov,.avi,.webm,.m4v" hidden>
+                    </div>
+
+                    <div style="display:grid; grid-template-columns:1fr auto; gap:8px; margin-top:6px;">
+                        <select id="wmSavedSelect" class="wm-select" aria-label="Choose from your downloaded videos">
+                            <option value="">-- Or select from your saved downloads ({{ files|length }}) --</option>
+                            {% for f in files %}
+                            <option value="{{ f.name }}" {% if preselect_file == f.name %}selected{% endif %}>{{ f.name }} ({{ f.size_display }})</option>
+                            {% endfor %}
+                        </select>
+                        <button type="button" id="wmLoadDemoBtn" class="secondary-button" style="min-height:38px; padding:6px 12px; font-size:12px;">Demo Clip</button>
+                    </div>
+                </div>
+
+                <div class="wm-field-group">
+                    <div style="display:flex; justify-content:space-between; align-items:center;">
+                        <label>2. Marked Watermark Regions (<span id="wmRegionCount">0</span>)</label>
+                        <span style="font-size:11px; color:var(--text-muted);">Drag on video or edit coordinates</span>
+                    </div>
+                    <div class="wm-regions-list" id="wmRegionsList">
+                        <p style="font-size:12px; color:var(--text-muted);">No regions marked yet. Draw a box over the watermark or click a preset.</p>
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                    <div class="wm-field-group">
+                        <label for="wmModeSelect">3. Removal Algorithm</label>
+                        <select id="wmModeSelect" class="wm-select">
+                            <option value="delogo" selected>Smart Delogo (Border Interpolation)</option>
+                            <option value="smooth_blur">Delogo + Feather Blend</option>
+                            <option value="patch_clone">Neighbor Patch Inpaint</option>
+                            <option value="box_blur">Soft Blur Cover</option>
+                        </select>
+                    </div>
+
+                    <div class="wm-field-group">
+                        <label for="wmStrengthRange">Feather / Blend Strength: <span id="wmStrengthVal">6</span></label>
+                        <input type="range" id="wmStrengthRange" min="1" max="10" value="6" style="margin-top:8px; accent-color:var(--accent-secondary);">
+                    </div>
+                </div>
+
+                <div class="wm-field-group">
+                    <label for="wmEngineSelect">4. Processing Engine</label>
+                    <select id="wmEngineSelect" class="wm-select">
+                        <option value="browser" selected>Browser Studio Engine (Instant, Audio Preserved)</option>
+                        {% if server_ffmpeg %}
+                        <option value="server">Server FFmpeg Engine (Full-Speed H.264 MP4)</option>
+                        {% endif %}
+                    </select>
+                    <span id="wmEngineHint" style="font-size:11px; color:var(--text-muted);">
+                        {% if server_ffmpeg %}
+                        Both Browser Studio and Server FFmpeg are available on this host.
+                        {% else %}
+                        Using built-in Browser Studio (processes &amp; exports directly in your browser without needing server FFmpeg).
+                        {% endif %}
+                    </span>
+                </div>
+
+                <label style="display:flex; align-items:flex-start; gap:10px; font-size:12px; color:var(--text-secondary); background:var(--bg-card); padding:10px 12px; border-radius:10px; border:1px solid var(--border-subtle); cursor:pointer;">
+                    <input type="checkbox" id="wmAuthCheckbox" style="margin-top:2px;">
+                    <span>I confirm I own this video or have explicit authorization to edit and remove watermarks from it.</span>
+                </label>
+
+                <div id="wmProgressBox" class="wm-progress-box" hidden>
+                    <div style="display:flex; justify-content:space-between; font-size:12px;">
+                        <strong id="wmProgressLabel">Processing...</strong>
+                        <span id="wmProgressPct" style="font-family:var(--font-mono);">0%</span>
+                    </div>
+                    <div class="wm-progress-track">
+                        <div class="wm-progress-bar" id="wmProgressBar"></div>
+                    </div>
+                </div>
+
+                <p id="wmFeedback" role="alert" style="font-size:12px; color:#FCA5A5;" hidden></p>
+
+                <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                    <button type="button" id="wmProcessBtn" class="primary-button" style="flex:1; min-height:44px;">
+                        <span>Remove Watermark &amp; Export</span>
+                    </button>
+                    <button type="button" id="wmCancelBtn" class="secondary-button" style="min-height:44px; display:none;">
+                        <span>Cancel</span>
+                    </button>
+                </div>
+            </aside>
+        </div>
+
+        {% if server_ffmpeg or jobs %}
+        <section class="wm-card" style="margin-top:24px;" aria-label="Server watermark jobs">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+                <h2 style="font-size:18px;">My Server Watermark Jobs</h2>
+                <button type="button" id="wmRefreshJobsBtn" class="wm-chip-btn">Refresh</button>
+            </div>
+            <div class="wm-jobs-list" id="wmJobsList"></div>
+        </section>
+        {% endif %}
+    </main>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    {% include "_footer.html" %}
+    {% include "_download_dock.html" %}
+
+    <script>
+        window.INFOJOY_WM_BOOT = {
+            serverFfmpeg: {{ 'true' if server_ffmpeg else 'false' }},
+            preselectFile: {{ (preselect_file or '') | tojson }},
+            initialJobs: {{ jobs | tojson }},
+            initialFiles: {{ files | tojson }}
+        };
+    </script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=80" defer></script>
+    <script src="{{ url_for('static', filename='js/infojoy-ui.js') }}?v=80" defer></script>
+    <script src="{{ url_for('static', filename='js/download-manager.js') }}?v=80" defer></script>
+    <script src="{{ url_for('static', filename='js/watermark-studio.js') }}?v=80" defer></script>
+</body>
+
+</html>

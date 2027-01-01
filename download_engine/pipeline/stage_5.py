@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -12,6 +13,9 @@ import requests
 from download_engine.errors import DownloadEngineError, DownloadErrorCode
 from download_engine.media_validator import MediaValidationEngine
 from download_engine.pipeline.stage_base import PipelineStage, StageResult, parse_html_page
+from logging_utils import get_logger, log_event, log_extracted_url, sanitize_url_for_log
+
+logger = get_logger("infojoy.pipeline")
 
 
 @dataclass(frozen=True)
@@ -195,6 +199,15 @@ class MediaValidationStage(PipelineStage):
                 )
             intermediate_url = adapter.build_intermediate_url(reference_id)
             if intermediate_url:
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "PIPELINE",
+                    "STAGE 5",
+                    "Preparing downloader via intermediate URL | provider=%s | url=%s",
+                    adapter.name,
+                    sanitize_url_for_log(intermediate_url, is_private_download=True),
+                )
                 target_url = self._resolve_intermediate(
                     intermediate_url,
                     adapter,
@@ -203,6 +216,15 @@ class MediaValidationStage(PipelineStage):
                 )
             else:
                 target_url = adapter.build_stage5_url(reference_id)
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "PIPELINE",
+                    "STAGE 5",
+                    "Preparing downloader via provider URL | provider=%s | url=%s",
+                    adapter.name,
+                    sanitize_url_for_log(target_url, is_private_download=True),
+                )
                 if adapter.stage5_is_page:
                     target_url = self._resolve_intermediate(
                         target_url,
@@ -225,6 +247,7 @@ class MediaValidationStage(PipelineStage):
                 )
 
         self._validate_target_host(target_url, adapter, origin_url=origin_url)
+        log_extracted_url(logger, "STAGE 5", "final_download_url", target_url, is_private=True)
 
         try:
             validation = self._validator.validate(target_url)

@@ -500,9 +500,18 @@
     }
 
     /* ---------- local mode ---------- */
+    function clientHeaders(extra) {
+        var hdrs = Object.assign({}, extra || {});
+        try {
+            var uid = (window.InfojoyCatalog && window.InfojoyCatalog.getClientId && window.InfojoyCatalog.getClientId()) ||
+                sessionStorage.getItem("infojoy_locked_uid") || "";
+            if (uid) hdrs["X-Infojoy-Client-Id"] = uid;
+        } catch (e) {}
+        return hdrs;
+    }
     async function postJson(url, body) {
         var resp = await fetch(url, {
-            method: "POST", headers: { "Content-Type": "application/json" },
+            method: "POST", headers: clientHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify(body || {})
         });
         var data = await resp.json().catch(function () { return {}; });
@@ -594,7 +603,7 @@
         try {
             var url = "/download_status" + (job.serverJobId
                 ? "?job_id=" + encodeURIComponent(job.serverJobId) : "");
-            var resp = await fetch(url, { cache: "no-store" });
+            var resp = await fetch(url, { cache: "no-store", headers: clientHeaders() });
             if (myGen !== job.pollGen) return;
             var data = await resp.json().catch(function () { return {}; });
             if (!resp.ok) throw new Error(data.error || "Download job expired. Start again.");
@@ -619,7 +628,7 @@
         try {
             if (!job.serverJobId) {
                 var resp = await fetch("/start_download", {
-                    method: "POST", headers: { "Content-Type": "application/json" },
+                    method: "POST", headers: clientHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ details_token: job.detailsToken })
                 });
                 var data = await resp.json().catch(function () { return {}; });

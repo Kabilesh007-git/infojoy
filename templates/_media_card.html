@@ -1,7 +1,7 @@
 {% macro render_media_card(item) %}
 <article class="media-card" data-media-id="{{ item.id }}">
     <div class="media-poster-wrap">
-        <a href="/title/{{ item.id }}" aria-label="View {{ item.title }}">
+        <a href="/movie/{{ item.id }}" aria-label="View {{ item.title }}">
             <img
                 src="{{ item.poster }}"
                 alt="{{ item.title }} poster"
@@ -23,8 +23,8 @@
                 <a href="/watch/{{ item.id }}" class="card-action-btn" aria-label="Watch the official {{ item.title }} trailer">
                     <span>&#9654; Trailer</span>
                 </a>
-                <a href="/title/{{ item.id }}" class="card-action-btn card-action-secondary">
-                    <span>Details</span>
+                <a href="/movie/{{ item.id }}" class="card-action-btn card-action-secondary">
+                    <span>Open Link</span>
                 </a>
                 <button
                     type="button"
@@ -42,9 +42,22 @@
                     </svg>
                 </button>
             </div>
+            <div class="card-mini-actions">
+                <button type="button" class="card-mini-btn" data-copy-link="/movie/{{ item.id }}" aria-label="Copy link for {{ item.title }}">Copy Link</button>
+                <button
+                    type="button"
+                    class="card-mini-btn"
+                    data-share-trigger
+                    data-share-title="{{ item.title }}"
+                    data-share-details="{{ item.year }}{% if item.rating %} &bull; &#9733; {{ item.rating }}{% endif %}"
+                    data-share-poster="{{ item.poster }}"
+                    data-share-url="/movie/{{ item.id }}"
+                    aria-label="Share {{ item.title }}"
+                >Share</button>
+            </div>
         </div>
     </div>
-    <a href="/title/{{ item.id }}" class="media-info">
+    <a href="/movie/{{ item.id }}" class="media-info">
         <h3 title="{{ item.title }}">{{ item.title }}</h3>
         <div class="media-meta-line">
             <span>{{ item.year }}</span>

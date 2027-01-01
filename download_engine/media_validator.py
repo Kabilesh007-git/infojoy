@@ -19,9 +19,19 @@ from urllib.parse import urlparse
 import requests
 
 from download_engine.errors import DownloadEngineError, DownloadErrorCode
+from logging_utils import (
+    format_bytes,
+    get_logger,
+    log_error,
+    log_event,
+    log_http_request,
+    log_http_response,
+    log_redirect,
+    sanitize_url_for_log,
+)
 from security import validate_safe_url
 
-logger = logging.getLogger("infojoy.media_validator")
+logger = get_logger("infojoy.media_validator")
 
 _ALLOWED_MEDIA_MIME_PREFIXES = (
     "video/",
@@ -80,8 +90,25 @@ class MediaValidationEngine:
 
     def validate(self, url: str) -> MediaValidationResult:
         """Validate that ``url`` points to an available, downloadable media resource."""
+        log_event(
+            logger,
+            logging.INFO,
+            "VALIDATOR",
+            "STAGE 5",
+            "Validating media resource | url=%s",
+            sanitize_url_for_log(url, is_private_download=True),
+        )
         ok, reason = self._url_validator(url, resolve_dns=self._resolve_dns)
         if not ok:
+            log_event(
+                logger,
+                logging.WARNING,
+                "VALIDATOR",
+                "STAGE 5",
+                "Media URL blocked by security policy: %s | url=%s",
+                reason,
+                sanitize_url_for_log(url, is_private_download=True),
+            )
             raise DownloadEngineError(
                 DownloadErrorCode.SSRF_BLOCKED,
                 f"Download URL blocked: {reason}",
@@ -107,7 +134,7 @@ class MediaValidationEngine:
             accept_ranges = (resp.headers.get("Accept-Ranges") or "").strip().lower()
             supports_range = accept_ranges == "bytes" or resp.status_code == 206
 
-            return MediaValidationResult(
+            result = MediaValidationResult(
                 url=url,
                 final_url=resp.url or url,
                 status_code=resp.status_code,
@@ -115,20 +142,40 @@ class MediaValidationEngine:
                 content_length=content_length,
                 supports_range=supports_range,
             )
+            log_event(
+                logger,
+                logging.INFO,
+                "VALIDATOR",
+                "STAGE 5",
+                "Media validated | status=%s | type=%s | size=%s | range=%s | final_url=%s",
+                result.status_code,
+                result.content_type or "unknown",
+                format_bytes(result.content_length),
+                result.supports_range,
+                sanitize_url_for_log(result.final_url, is_private_download=True),
+            )
+            return result
         finally:
             resp.close()
 
     def _probe(self, url: str) -> requests.Response:
         headers = {"User-Agent": "INFOJOY-Downloader/2.0"}
         try:
+            log_http_request(logger, "HEAD", url, is_private=True)
             resp = self._session.head(
                 url,
                 timeout=self._timeout,
                 allow_redirects=True,
                 headers=headers,
             )
+            for hop_idx, h_resp in enumerate(getattr(resp, "history", []) or [], start=1):
+                loc = h_resp.headers.get("Location") or getattr(h_resp, "url", "")
+                if loc:
+                    log_redirect(logger, getattr(h_resp, "url", url), loc, h_resp.status_code, hop=hop_idx, is_private=True)
+            log_http_response(logger, "HEAD", url, resp.status_code, final_url=getattr(resp, "url", None), is_private=True)
             if resp.status_code in (405, 501):
                 resp.close()
+                log_http_request(logger, "GET", url, is_private=True)
                 resp = self._session.get(
                     url,
                     timeout=self._timeout,
@@ -136,14 +183,21 @@ class MediaValidationEngine:
                     stream=True,
                     headers={**headers, "Range": "bytes=0-0"},
                 )
+                for hop_idx, h_resp in enumerate(getattr(resp, "history", []) or [], start=1):
+                    loc = h_resp.headers.get("Location") or getattr(h_resp, "url", "")
+                    if loc:
+                        log_redirect(logger, getattr(h_resp, "url", url), loc, h_resp.status_code, hop=hop_idx, is_private=True)
+                log_http_response(logger, "GET", url, resp.status_code, final_url=getattr(resp, "url", None), is_private=True)
             return resp
         except requests.Timeout as exc:
+            log_error(logger, "VALIDATOR", "STAGE 5", exc, message="Media probe timeout", url=url, is_private=True)
             raise DownloadEngineError(
                 DownloadErrorCode.NETWORK_TIMEOUT,
                 "Timed out while validating media resource.",
                 http_status=504,
             ) from exc
         except requests.RequestException as exc:
+            log_error(logger, "VALIDATOR", "STAGE 5", exc, message="Media probe request failed", url=url, is_private=True)
             raise DownloadEngineError(
                 DownloadErrorCode.RESOURCE_UNAVAILABLE,
                 f"Media resource unavailable: {exc}",
