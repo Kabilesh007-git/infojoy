@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  {% include "_head.html" %}
+  <title>{{ session_data.movie_name or "Download Session" }} — INFOJOY</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/downloads.css') }}">
+</head>
+<body class="ij-body">
+  {% include "_header.html" %}
+
+  <main class="ij-main" style="max-width:860px;margin:2.5rem auto;padding:0 1.25rem;">
+    <section class="ij-card" style="background:rgba(18,20,28,0.92);border:1px solid rgba(255,255,255,0.08);border-radius:16px;padding:2rem;box-shadow:0 20px 50px rgba(0,0,0,0.45);">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap;">
+        <div>
+          <p style="margin:0 0 0.35rem;font-size:0.8rem;letter-spacing:0.12em;text-transform:uppercase;color:#9ca3af;">
+            INFOJOY Download Session &bull; <code id="ijSessId">{{ download_id }}</code>
+          </p>
+          <h1 id="ijSessMovie" style="margin:0;font-size:1.75rem;color:#f9fafb;">
+            {{ session_data.movie_name or "Movie Download" }}
+          </h1>
+          <p style="margin:0.35rem 0 0;color:#9ca3af;font-size:0.95rem;">
+            Quality: <strong id="ijSessQuality" style="color:#e5e7eb;">{{ session_data.quality or "Auto" }}</strong>
+            &bull; Workspace: <strong>{{ short_id }}</strong>
+          </p>
+        </div>
+        <span id="ijSessBadge" style="padding:0.4rem 0.9rem;border-radius:999px;font-size:0.85rem;font-weight:600;background:rgba(59,130,246,0.18);color:#93c5fd;text-transform:capitalize;">
+          {{ session_data.status }}
+        </span>
+      </div>
+
+      <div style="margin:1.75rem 0 1rem;">
+        <div style="display:flex;justify-content:space-between;font-size:0.9rem;color:#d1d5db;margin-bottom:0.5rem;">
+          <span id="ijSessMsg">{{ session_data.message or "Initializing..." }}</span>
+          <strong id="ijSessPct">{{ "%.1f"|format(session_data.percentage or 0) }}%</strong>
+        </div>
+        <div style="width:100%;height:12px;background:rgba(255,255,255,0.08);border-radius:999px;overflow:hidden;">
+          <div id="ijSessBar" style="height:100%;width:{{ session_data.percentage or 0 }}%;background:linear-gradient(90deg,#e50914,#f97316);transition:width 0.25s ease;"></div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1rem;margin:1.5rem 0;">
+        <div style="background:rgba(255,255,255,0.03);padding:0.9rem;border-radius:10px;">
+          <div style="font-size:0.78rem;color:#9ca3af;">Speed</div>
+          <div id="ijSessSpeed" style="font-size:1.15rem;font-weight:600;color:#f9fafb;margin-top:0.2rem;">{{ session_data.speed_display or "0.00 MB/s" }}</div>
+        </div>
+        <div style="background:rgba(255,255,255,0.03);padding:0.9rem;border-radius:10px;">
+          <div style="font-size:0.78rem;color:#9ca3af;">Downloaded</div>
+          <div id="ijSessDownloaded" style="font-size:1.15rem;font-weight:600;color:#f9fafb;margin-top:0.2rem;">{{ "%.2f"|format(session_data.downloaded or 0) }} MB</div>
+        </div>
+        <div style="background:rgba(255,255,255,0.03);padding:0.9rem;border-radius:10px;">
+          <div style="font-size:0.78rem;color:#9ca3af;">Remaining</div>
+          <div id="ijSessRemaining" style="font-size:1.15rem;font-weight:600;color:#f9fafb;margin-top:0.2rem;">
+            {% set rem = (session_data.total or 0) - (session_data.downloaded or 0) %}
+            {{ "%.2f"|format(rem if rem > 0 else 0) }} MB
+          </div>
+        </div>
+        <div style="background:rgba(255,255,255,0.03);padding:0.9rem;border-radius:10px;">
+          <div style="font-size:0.78rem;color:#9ca3af;">ETA</div>
+          <div id="ijSessEta" style="font-size:1.15rem;font-weight:600;color:#f9fafb;margin-top:0.2rem;">{{ session_data.eta or "00:00" }}</div>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:0.75rem;flex-wrap:wrap;margin-top:1.5rem;">
+        <a id="ijSessDownloadBtn" href="/api/download/{{ download_id }}/file"
+           style="display:{% if session_data.status == 'completed' %}inline-flex{% else %}none{% endif %};align-items:center;padding:0.65rem 1.25rem;border-radius:8px;background:#e50914;color:#fff;font-weight:600;text-decoration:none;">
+          Save Movie File
+        </a>
+        <button id="ijSessCancelBtn" type="button"
+                style="display:{% if session_data.status in ('created','queued','preparing','running','paused') %}inline-flex{% else %}none{% endif %};align-items:center;padding:0.65rem 1.25rem;border-radius:8px;background:rgba(255,255,255,0.1);color:#f9fafb;border:1px solid rgba(255,255,255,0.15);cursor:pointer;font-weight:600;">
+          Cancel Download
+        </button>
+        <a href="/downloads" style="display:inline-flex;align-items:center;padding:0.65rem 1.25rem;border-radius:8px;background:transparent;color:#d1d5db;border:1px solid rgba(255,255,255,0.12);text-decoration:none;">
+          All Downloads
+        </a>
+      </div>
+    </section>
+  </main>
+
+  {% include "_footer.html" %}
+
+  <script>
+  (function () {
+    var downloadId = {{ download_id|tojson }};
+    var lastUpdatedTs = {{ (session_data._updated_ts or 0)|tojson }};
+    var terminalStates = { completed: 1, cancelled: 1, failed: 1, expired: 1 };
+    var timer = null;
+
+    function applySession(s) {
+      if (!s) return;
+      if (typeof s._updated_ts === "number" && s._updated_ts < lastUpdatedTs) return;
+      if (typeof s._updated_ts === "number") lastUpdatedTs = s._updated_ts;
+
+      var pct = Math.max(0, Math.min(100, Number(s.percentage || 0)));
+      var dl = Number(s.downloaded || 0);
+      var tot = Number(s.total || 0);
+      var rem = Math.max(0, tot - dl);
+
+      document.getElementById("ijSessBadge").textContent = s.status || "queued";
+      document.getElementById("ijSessMsg").textContent = s.error || s.message || "";
+      document.getElementById("ijSessPct").textContent = pct.toFixed(1) + "%";
+      document.getElementById("ijSessBar").style.width = pct + "%";
+      document.getElementById("ijSessSpeed").textContent = s.speed_display || (Number(s.speed || 0).toFixed(2) + " MB/s");
+      document.getElementById("ijSessDownloaded").textContent = dl.toFixed(2) + " MB";
+      document.getElementById("ijSessRemaining").textContent = rem.toFixed(2) + " MB";
+      document.getElementById("ijSessEta").textContent = s.eta || "00:00";
+
+      var isDone = s.status === "completed";
+      var isActive = !terminalStates[s.status];
+      document.getElementById("ijSessDownloadBtn").style.display = isDone ? "inline-flex" : "none";
+      document.getElementById("ijSessCancelBtn").style.display = isActive ? "inline-flex" : "none";
+
+      if (terminalStates[s.status] && timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    }
+
+    function poll() {
+      fetch("/api/download/" + encodeURIComponent(downloadId) + "/status", { credentials: "same-origin" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) { if (data && data.session) applySession(data.session); })
+        .catch(function () {});
+    }
+
+    var cancelBtn = document.getElementById("ijSessCancelBtn");
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", function () {
+        cancelBtn.disabled = true;
+        fetch("/api/download/" + encodeURIComponent(downloadId) + "/cancel", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: "{}"
+        }).then(poll).catch(function () { cancelBtn.disabled = false; });
+      });
+    }
+
+    if (!terminalStates[{{ session_data.status|tojson }}]) {
+      timer = setInterval(poll, 750);
+    }
+  })();
+  </script>
+</body>
+</html>

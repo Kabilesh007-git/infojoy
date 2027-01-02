@@ -8,12 +8,15 @@ import socket
 import threading
 import time
 import uuid
+from collections import deque
 from urllib.parse import urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
 import urllib3.exceptions
 
+from download_engine.errors import DownloadErrorCode
+from download_engine.fair_scheduler import get_fair_connection_budget
 from logging_utils import (
     format_bytes,
     get_logger,
@@ -29,6 +32,52 @@ _FINALIZE_LOCK = threading.Lock()
 _FOLDER_CACHE_LOCK = threading.Lock()
 _FOLDER_CACHE: dict[tuple[str, bool], tuple[float, str]] = {}
 _FOLDER_CACHE_TTL = 30.0
+_ACTIVE_DOWNLOAD_LOCK = threading.Lock()
+_ACTIVE_DOWNLOAD_COUNT = 0
+_PERSISTENT_THREAD_LOCAL = threading.local()
+
+
+def get_active_download_count() -> int:
+    with _ACTIVE_DOWNLOAD_LOCK:
+        return _ACTIVE_DOWNLOAD_COUNT
+
+
+def classify_download_error(exc: Exception) -> tuple[str, str]:
+    """Map an exception to a canonical (DownloadErrorCode.value, user_message)."""
+    msg = str(exc or "").strip()
+    lower = msg.lower()
+
+    if isinstance(exc, requests.exceptions.Timeout):
+        return DownloadErrorCode.NETWORK_TIMEOUT.value, "Connection timed out while downloading from media server."
+
+    if isinstance(exc, requests.exceptions.HTTPError):
+        sc = exc.response.status_code if getattr(exc, "response", None) is not None else 0
+        if sc == 403:
+            return DownloadErrorCode.UPSTREAM_FORBIDDEN.value, "Media server denied access (HTTP 403). Search again to refresh the link."
+        if sc == 404:
+            return DownloadErrorCode.PAGE_NOT_FOUND.value, "Media file was not found on the server (HTTP 404)."
+        if sc == 429:
+            return DownloadErrorCode.RATE_LIMITED.value, "Media server is rate-limiting requests (HTTP 429). Please retry shortly."
+        if 500 <= sc < 600:
+            return DownloadErrorCode.UPSTREAM_SERVER_ERROR.value, f"Media server returned an upstream error (HTTP {sc})."
+        return DownloadErrorCode.RESOURCE_UNAVAILABLE.value, f"Media server rejected the download request (HTTP {sc or 'error'})."
+
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        if "nameresolutionerror" in lower or "getaddrinfo" in lower or "failed to resolve" in lower or "name or service not known" in lower:
+            return DownloadErrorCode.DNS_FAILURE.value, "Could not resolve the media server hostname (DNS failure)."
+        return DownloadErrorCode.RESOURCE_UNAVAILABLE.value, "Could not connect to the media server."
+
+    if isinstance(exc, ValueError):
+        if "incomplete download" in lower or "zero bytes" in lower:
+            return DownloadErrorCode.FILE_VERIFICATION_FAILED.value, msg
+        return DownloadErrorCode.RESOURCE_UNAVAILABLE.value, msg or "Invalid download state."
+
+    if isinstance(exc, OSError):
+        if "incomplete" in lower or "stream ended prematurely" in lower:
+            return DownloadErrorCode.FILE_VERIFICATION_FAILED.value, msg
+        return DownloadErrorCode.STORAGE_ERROR.value, "A local storage error occurred while saving the file."
+
+    return DownloadErrorCode.RESOURCE_UNAVAILABLE.value, "Download failed due to a network or server error."
 
 
 class _RangeNotSupportedError(Exception):
@@ -83,8 +132,11 @@ class MovieDownloader:
     """Adaptive multi-connection movie downloader with resume, integrity checks, and fast cancel."""
 
     DEFAULT_WORKERS = int(os.getenv("INFOJOY_DOWNLOAD_WORKERS", "12") or "12")
-    READ_CHUNK_SIZE = 512 * 1024           # 512 KB network read for high throughput (>3 MB/s) + fast cancel
-    WRITE_BUFFER_SIZE = 4 * 1024 * 1024    # 4 MB buffered disk writes
+    CONNECT_TIMEOUT = max(2.0, float(os.getenv("INFOJOY_CONNECT_TIMEOUT", "8.0") or "8.0"))
+    READ_TIMEOUT = max(5.0, float(os.getenv("INFOJOY_READ_TIMEOUT", "20.0") or "20.0"))
+    GLOBAL_STREAM_BUDGET = max(8, int(os.getenv("INFOJOY_GLOBAL_STREAM_BUDGET", "24") or "24"))
+    READ_CHUNK_SIZE = 256 * 1024           # 256 KB network read for low RAM + fast cancel + backpressure
+    WRITE_BUFFER_SIZE = 512 * 1024         # 512 KB buffered disk writes (8x lower per-worker RAM)
     MIN_MULTIPART_SIZE = 2 * 1024 * 1024   # 2 MB threshold for parallel ranges
     SEGMENT_TARGET_SIZE = 4 * 1024 * 1024  # Default target; scaled adaptively by file size
     MAX_SEGMENTS = 256                     # Dynamic work-stealing queue cap
@@ -93,11 +145,13 @@ class MovieDownloader:
     STATUS_INTERVAL = 0.2                  # Smooth live progress updates
     SPEED_TARGET_MBPS = 3.0                # Sustained throughput target (MB/s)
 
-    def __init__(self, movie_data, max_workers=DEFAULT_WORKERS, owner_id=None, job_id=None):
+    def __init__(self, movie_data, max_workers=DEFAULT_WORKERS, owner_id=None, job_id=None, session_dir=None, temp_filepath=None):
         self.data = movie_data
         self.max_workers = max(1, min(16, int(max_workers)))
         self.owner_id = str(owner_id or "")
         self.job_id = str(job_id or "")
+        self._budget_job_id = self.job_id or f"dl_{id(self)}_{uuid.uuid4().hex[:8]}"
+        self._budget_owner_id = self.owner_id or f"anon_{self._budget_job_id}"
 
         self.url = getattr(movie_data, "f_link", None)
         if self.url:
@@ -117,13 +171,17 @@ class MovieDownloader:
             or os.getenv("VERCEL_ENV") is not None
         )
 
-        base_folder = get_download_folder()
-        if self.owner_id:
-            owner_dir_tag = hashlib.sha256(self.owner_id.encode("utf-8")).hexdigest()[:16]
-            self.folder = os.path.join(base_folder, f"u_{owner_dir_tag}")
+        if session_dir:
+            self.folder = os.path.realpath(str(session_dir))
             os.makedirs(self.folder, exist_ok=True)
         else:
-            self.folder = base_folder
+            base_folder = get_download_folder()
+            if self.owner_id:
+                owner_dir_tag = hashlib.sha256(self.owner_id.encode("utf-8")).hexdigest()[:16]
+                self.folder = os.path.join(base_folder, f"u_{owner_dir_tag}")
+                os.makedirs(self.folder, exist_ok=True)
+            else:
+                self.folder = base_folder
 
         explicit_filename = str(getattr(movie_data, "filename", "") or "").strip()
         if explicit_filename:
@@ -145,20 +203,22 @@ class MovieDownloader:
         self.basename = f"{filename}.mp4"
         self.filepath = os.path.join(self.folder, self.basename)
 
-        # Isolate partial files per user session so concurrent users never corrupt each other,
+        # Isolate partial files per session or user so concurrent downloads never collide,
         # while allowing the same user to resume on Retry.
-        if self.owner_id:
+        if temp_filepath:
+            self.temp_filepath = os.path.realpath(str(temp_filepath))
+            os.makedirs(os.path.dirname(self.temp_filepath), exist_ok=True)
+        elif self.owner_id:
             owner_tag = hashlib.sha256(self.owner_id.encode("utf-8")).hexdigest()[:10]
             self.temp_filepath = f"{self.filepath}.{owner_tag}.part"
         else:
             self.temp_filepath = f"{self.filepath}.part"
         self.meta_filepath = f"{self.temp_filepath}.meta.json"
 
-        self._thread_local = threading.local()
+        self._thread_local = _PERSISTENT_THREAD_LOCAL
         self._sessions_lock = threading.Lock()
         self._all_sessions = []
-        self._session = self._create_session()
-        self._all_sessions.append(self._session)
+        self._session = self._get_worker_session()
 
         self._resp_lock = threading.Lock()
         self._active_responses = set()
@@ -168,8 +228,8 @@ class MovieDownloader:
     def _create_session():
         session = requests.Session()
         adapter = HTTPAdapter(
-            pool_connections=16,
-            pool_maxsize=16,
+            pool_connections=32,
+            pool_maxsize=32,
             max_retries=0,
         )
         session.mount("http://", adapter)
@@ -177,32 +237,27 @@ class MovieDownloader:
         return session
 
     def _get_worker_session(self):
-        """Per-thread keep-alive session to avoid urllib3 pool lock contention."""
+        """Per-thread persistent keep-alive session reused across downloads."""
         session = getattr(self._thread_local, "session", None)
         if session is None:
             session = self._create_session()
             self._thread_local.session = session
-            with self._sessions_lock:
-                self._all_sessions.append(session)
         return session
 
     def _reset_worker_session(self):
         old = getattr(self._thread_local, "session", None)
         if old is not None:
-            with self._sessions_lock:
-                if old in self._all_sessions:
-                    self._all_sessions.remove(old)
             try:
                 old.close()
             except Exception:
                 pass
         session = self._create_session()
         self._thread_local.session = session
-        with self._sessions_lock:
-            self._all_sessions.append(session)
         return session
 
     def _close_all_sessions(self):
+        # Persistent thread-local sessions are reused across downloads; only close
+        # any job-scoped sessions explicitly tracked in _all_sessions.
         with self._sessions_lock:
             sessions = list(self._all_sessions)
             self._all_sessions.clear()
@@ -294,13 +349,14 @@ class MovieDownloader:
             if target_status is not None and target_status is not status_data:
                 target_status.update(values)
 
-    def set_error(self, status_data, lock, message, status=None):
+    def set_error(self, status_data, lock, message, status=None, error_code=None):
         values = {
             "status": "error",
             "running": False,
             "completed": False,
             "cancelled": False,
             "cancel_requested": False,
+            "error_code": error_code or DownloadErrorCode.RESOURCE_UNAVAILABLE.value,
             "error": message,
             "message": message,
         }
@@ -350,6 +406,17 @@ class MovieDownloader:
         Inspect final URL (after validated redirects), Content-Length, Range support, and ETag.
         Returns (final_url, total_size, supports_ranges, content_type, etag, last_modified).
         """
+        pre = getattr(self.data, "pre_validated", None)
+        if pre is not None and getattr(pre, "final_url", None) and (getattr(pre, "content_length", None) or 0) > 0:
+            return (
+                pre.final_url,
+                int(pre.content_length),
+                bool(getattr(pre, "supports_range", getattr(pre, "accept_ranges", False))),
+                str(getattr(pre, "content_type", "") or "").lower(),
+                str(getattr(pre, "etag", "") or "").strip(),
+                "",
+            )
+
         final_url = self.url
         total_size = 0
         supports_ranges = False
@@ -359,29 +426,38 @@ class MovieDownloader:
 
         # Fast HEAD probe first
         try:
-            head_resp = self._safe_request(
-                self._session,
-                "HEAD",
-                self.url,
-                timeout=(5, 8),
+            if get_fair_connection_budget().acquire_stream(
+                self._budget_owner_id,
+                self._budget_job_id,
                 cancel_check=cancel_check,
-            )
-            self._register_response(head_resp)
-            try:
-                final_url = head_resp.url or self.url
-                content_type = (head_resp.headers.get("Content-Type") or "").lower()
-                etag = (head_resp.headers.get("ETag") or "").strip()
-                last_modified = (head_resp.headers.get("Last-Modified") or "").strip()
+                timeout=max(8.0, self.CONNECT_TIMEOUT),
+            ):
+                try:
+                    head_resp = self._safe_request(
+                        self._session,
+                        "HEAD",
+                        self.url,
+                        timeout=(5, 8),
+                        cancel_check=cancel_check,
+                    )
+                    self._register_response(head_resp)
+                    try:
+                        final_url = head_resp.url or self.url
+                        content_type = (head_resp.headers.get("Content-Type") or "").lower()
+                        etag = (head_resp.headers.get("ETag") or "").strip()
+                        last_modified = (head_resp.headers.get("Last-Modified") or "").strip()
 
-                if head_resp.status_code < 400:
-                    cl = head_resp.headers.get("Content-Length")
-                    if cl and cl.strip().isdigit():
-                        total_size = int(cl.strip())
-                    accept_ranges = (head_resp.headers.get("Accept-Ranges") or "").lower()
-                    supports_ranges = "bytes" in accept_ranges
-            finally:
-                self._unregister_response(head_resp)
-                head_resp.close()
+                        if head_resp.status_code < 400:
+                            cl = head_resp.headers.get("Content-Length")
+                            if cl and cl.strip().isdigit():
+                                total_size = int(cl.strip())
+                            accept_ranges = (head_resp.headers.get("Accept-Ranges") or "").lower()
+                            supports_ranges = "bytes" in accept_ranges
+                    finally:
+                        self._unregister_response(head_resp)
+                        head_resp.close()
+                finally:
+                    get_fair_connection_budget().release_stream(self._budget_owner_id, self._budget_job_id)
         except requests.RequestException:
             pass
 
@@ -391,47 +467,56 @@ class MovieDownloader:
         # If HEAD didn't give both size and Range confirmation, probe with 1-byte Range GET
         if total_size <= 0 or not supports_ranges:
             try:
-                probe_resp = self._safe_request(
-                    self._session,
-                    "GET",
-                    final_url,
-                    extra_headers={"Range": "bytes=0-0"},
-                    stream=True,
-                    timeout=(6, 10),
+                if get_fair_connection_budget().acquire_stream(
+                    self._budget_owner_id,
+                    self._budget_job_id,
                     cancel_check=cancel_check,
-                )
-                self._register_response(probe_resp)
-                try:
-                    final_url = probe_resp.url or final_url
-                    content_type = (probe_resp.headers.get("Content-Type") or content_type).lower()
-                    if not etag:
-                        etag = (probe_resp.headers.get("ETag") or "").strip()
-                    if not last_modified:
-                        last_modified = (probe_resp.headers.get("Last-Modified") or "").strip()
+                    timeout=max(8.0, self.CONNECT_TIMEOUT),
+                ):
+                    try:
+                        probe_resp = self._safe_request(
+                            self._session,
+                            "GET",
+                            final_url,
+                            extra_headers={"Range": "bytes=0-0"},
+                            stream=True,
+                            timeout=(6, 10),
+                            cancel_check=cancel_check,
+                        )
+                        self._register_response(probe_resp)
+                        try:
+                            final_url = probe_resp.url or final_url
+                            content_type = (probe_resp.headers.get("Content-Type") or content_type).lower()
+                            if not etag:
+                                etag = (probe_resp.headers.get("ETag") or "").strip()
+                            if not last_modified:
+                                last_modified = (probe_resp.headers.get("Last-Modified") or "").strip()
 
-                    if "text/html" in content_type:
-                        raise ValueError("The server returned an HTML page instead of a video file.")
+                            if "text/html" in content_type:
+                                raise ValueError("The server returned an HTML page instead of a video file.")
 
-                    probe_resp.raise_for_status()
+                            probe_resp.raise_for_status()
 
-                    if probe_resp.status_code == 206:
-                        supports_ranges = True
-                        cr = probe_resp.headers.get("Content-Range") or ""
-                        if "/" in cr:
-                            total_part = cr.rsplit("/", 1)[-1].strip()
-                            if total_part.isdigit():
-                                total_size = int(total_part)
-                    elif probe_resp.status_code == 200:
-                        supports_ranges = False
-                        cl = probe_resp.headers.get("Content-Length")
-                        if cl and cl.strip().isdigit():
-                            total_size = int(cl.strip())
-                        accept_ranges = (probe_resp.headers.get("Accept-Ranges") or "").lower()
-                        if "bytes" in accept_ranges:
-                            supports_ranges = True
-                finally:
-                    self._unregister_response(probe_resp)
-                    probe_resp.close()
+                            if probe_resp.status_code == 206:
+                                supports_ranges = True
+                                cr = probe_resp.headers.get("Content-Range") or ""
+                                if "/" in cr:
+                                    total_part = cr.rsplit("/", 1)[-1].strip()
+                                    if total_part.isdigit():
+                                        total_size = int(total_part)
+                            elif probe_resp.status_code == 200:
+                                supports_ranges = False
+                                cl = probe_resp.headers.get("Content-Length")
+                                if cl and cl.strip().isdigit():
+                                    total_size = int(cl.strip())
+                                accept_ranges = (probe_resp.headers.get("Accept-Ranges") or "").lower()
+                                if "bytes" in accept_ranges:
+                                    supports_ranges = True
+                        finally:
+                            self._unregister_response(probe_resp)
+                            probe_resp.close()
+                    finally:
+                        get_fair_connection_budget().release_stream(self._budget_owner_id, self._budget_job_id)
             except ValueError:
                 raise
             except requests.HTTPError as exc:
@@ -459,13 +544,16 @@ class MovieDownloader:
         return "Throughput limited by upstream server or network"
 
     def _compute_metrics(self, downloaded, total_size, start_time, samples, *, supports_ranges=True, connections=1):
-        now = time.time()
+        now = time.monotonic()
         elapsed = max(now - start_time, 0.001)
 
         samples.append((now, downloaded))
         cutoff = now - 2.0
         while len(samples) > 2 and samples[0][0] < cutoff:
-            samples.pop(0)
+            if isinstance(samples, deque):
+                samples.popleft()
+            else:
+                samples.pop(0)
 
         if len(samples) >= 2 and (now - samples[0][0]) >= 0.15:
             dt = now - samples[0][0]
@@ -536,14 +624,17 @@ class MovieDownloader:
                     yield chunk
 
     def _choose_worker_count(self, total_size):
-        """Select optimal stream count for file size (validated via throughput benchmarks)."""
+        """Select optimal stream count for file size and per-user fair connection budget."""
         if total_size < 4 * 1024 * 1024:
-            return min(self.max_workers, 4)
-        if total_size < 16 * 1024 * 1024:
-            return min(self.max_workers, 6)
-        if total_size < 64 * 1024 * 1024:
-            return min(self.max_workers, 8)
-        return min(self.max_workers, 12)
+            base = min(self.max_workers, 4)
+        elif total_size < 16 * 1024 * 1024:
+            base = min(self.max_workers, 6)
+        elif total_size < 64 * 1024 * 1024:
+            base = min(self.max_workers, 8)
+        else:
+            base = min(self.max_workers, 12)
+
+        return get_fair_connection_budget().recommended_workers(self._budget_owner_id, base)
 
     def _choose_segment_size(self, total_size):
         """Choose segment size so medium files saturate workers and large files avoid overhead."""
@@ -715,6 +806,16 @@ class MovieDownloader:
                             and not range_rejected.is_set()
                         ):
                             resp = None
+                            slot_acquired = get_fair_connection_budget().acquire_stream(
+                                self._budget_owner_id,
+                                self._budget_job_id,
+                                cancel_check=cancel_check,
+                                timeout=max(10.0, self.CONNECT_TIMEOUT + self.READ_TIMEOUT),
+                            )
+                            if not slot_acquired:
+                                if cancel_check():
+                                    return
+                                raise requests.exceptions.Timeout("Timed out waiting for fair connection slot")
                             try:
                                 resp = self._safe_request(
                                     session,
@@ -722,7 +823,7 @@ class MovieDownloader:
                                     final_url,
                                     extra_headers={"Range": f"bytes={cursor}-{seg_end}"},
                                     stream=True,
-                                    timeout=(8, 20),
+                                    timeout=(self.CONNECT_TIMEOUT, self.READ_TIMEOUT),
                                     cancel_check=cancel_check,
                                 )
                                 self._register_response(resp)
@@ -793,6 +894,7 @@ class MovieDownloader:
                                 if abort_event.wait(self._retry_delay(attempts)) or cancel_event.is_set() or self._cancel_event.is_set():
                                     return
                             finally:
+                                get_fair_connection_budget().release_stream(self._budget_owner_id, self._budget_job_id)
                                 if resp is not None:
                                     self._unregister_response(resp)
                                     try:
@@ -825,7 +927,7 @@ class MovieDownloader:
         for t in threads:
             t.start()
 
-        samples = [(start_time, resumed_bytes)]
+        samples = deque([(start_time, resumed_bytes)])
         last_update = 0.0
 
         while any(t.is_alive() for t in threads):
@@ -937,7 +1039,7 @@ class MovieDownloader:
                 "last_modified": last_modified,
             })
 
-        samples = [(start_time, downloaded)]
+        samples = deque([(start_time, downloaded)])
         last_update = 0.0
         attempts = 0
         cancel_check = lambda: self._is_cancelled(status_data, lock, cancel_event)
@@ -948,6 +1050,16 @@ class MovieDownloader:
                 extra_headers["Range"] = f"bytes={downloaded}-"
 
             resp = None
+            slot_acquired = get_fair_connection_budget().acquire_stream(
+                self._budget_owner_id,
+                self._budget_job_id,
+                cancel_check=cancel_check,
+                timeout=max(10.0, self.CONNECT_TIMEOUT + self.READ_TIMEOUT),
+            )
+            if not slot_acquired:
+                if cancel_check():
+                    return downloaded, total_size
+                raise requests.exceptions.Timeout("Timed out waiting for fair connection slot")
             try:
                 resp = self._safe_request(
                     self._session,
@@ -1055,6 +1167,7 @@ class MovieDownloader:
                 if cancel_event.wait(self._retry_delay(attempts)) or cancel_check():
                     return downloaded, total_size
             finally:
+                get_fair_connection_budget().release_stream(self._budget_owner_id, self._budget_job_id)
                 if resp is not None:
                     self._unregister_response(resp)
                     try:
@@ -1133,9 +1246,13 @@ class MovieDownloader:
         if cancel_event is None:
             cancel_event = threading.Event()
 
-        start_time = time.time()
+        start_time = time.monotonic()
         downloaded = 0
         total_size = 0
+        global _ACTIVE_DOWNLOAD_COUNT
+        with _ACTIVE_DOWNLOAD_LOCK:
+            _ACTIVE_DOWNLOAD_COUNT += 1
+        get_fair_connection_budget().register_job(self._budget_owner_id, self._budget_job_id)
 
         def _mark_cancelled():
             self._cleanup_part_file(remove_meta=True)
@@ -1339,7 +1456,7 @@ class MovieDownloader:
 
             self._finalize_file()
 
-            duration = max(time.time() - start_time, 0.001)
+            duration = max(time.monotonic() - start_time, 0.001)
             final_mb = actual_size / (1024 * 1024)
             average_speed = actual_size / duration / (1024 * 1024)
 
@@ -1383,36 +1500,15 @@ class MovieDownloader:
         except _DownloadCancelledError:
             _mark_cancelled()
             return
-        except requests.exceptions.Timeout as e:
-            if self._is_cancelled(status_data, lock, cancel_event):
-                _mark_cancelled()
-                return
-            log_error(logger, "DOWNLOADER", "ERROR", e, message=f"Download timeout for {self.movie_name}", url=self.url, is_private=True)
-            self.set_error(status_data, lock, f"Connection timed out: {e}", status)
-            raise
-        except requests.exceptions.ConnectionError as e:
-            if self._is_cancelled(status_data, lock, cancel_event):
-                _mark_cancelled()
-                return
-            log_error(logger, "DOWNLOADER", "ERROR", e, message=f"Connection error for {self.movie_name}", url=self.url, is_private=True)
-            self.set_error(status_data, lock, f"Connection error: {e}", status)
-            raise
-        except requests.exceptions.HTTPError as e:
-            if self._is_cancelled(status_data, lock, cancel_event):
-                _mark_cancelled()
-                return
-            log_error(logger, "DOWNLOADER", "ERROR", e, message=f"HTTP error for {self.movie_name}", url=self.url, is_private=True)
-            self.set_error(status_data, lock, f"HTTP error: {e}", status)
-            raise
         except (requests.RequestException, OSError, ValueError) as e:
             if self._is_cancelled(status_data, lock, cancel_event):
                 _mark_cancelled()
                 return
-            log_error(logger, "DOWNLOADER", "ERROR", e, message=f"Download failed for {self.movie_name}", url=self.url, is_private=True)
-            # Clean up corrupted/unresumable partial files on validation, HTTP 4xx, zero-byte, or disk errors
+            err_code, user_msg = classify_download_error(e)
+            log_error(logger, "DOWNLOADER", "ERROR", e, message=f"Download failed [{err_code}] for {self.movie_name}", url=self.url, is_private=True)
             if isinstance(e, (OSError, ValueError)) or total_size <= 0:
                 self._cleanup_part_file(remove_meta=True)
-            self.set_error(status_data, lock, str(e), status)
+            self.set_error(status_data, lock, user_msg, status, error_code=err_code)
             raise
         except Exception as e:
             if self._is_cancelled(status_data, lock, cancel_event):
@@ -1420,7 +1516,10 @@ class MovieDownloader:
                 return
             log_error(logger, "DOWNLOADER", "ERROR", e, message=f"Unexpected download failure for {self.movie_name}", url=self.url, is_private=True)
             self._cleanup_part_file(remove_meta=True)
-            self.set_error(status_data, lock, f"Download failed: {e}", status)
+            self.set_error(status_data, lock, f"Download failed: {e}", status, error_code=DownloadErrorCode.RESOURCE_UNAVAILABLE.value)
             raise
         finally:
+            get_fair_connection_budget().unregister_job(self._budget_owner_id, self._budget_job_id)
+            with _ACTIVE_DOWNLOAD_LOCK:
+                _ACTIVE_DOWNLOAD_COUNT = max(0, _ACTIVE_DOWNLOAD_COUNT - 1)
             self._close_all_sessions()

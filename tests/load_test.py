@@ -30,7 +30,7 @@ if ROOT not in sys.path:
 from api.index import app
 
 PATHS = ("/", "/features", "/about", "/robots.txt", "/sitemap.xml", "/health")
-TIERS = (10, 50, 100, 250, 500, 1000)
+TIERS = (10, 25, 50, 100, 250, 500, 1000)
 
 
 def _percentile(sorted_vals: list[float], pct: float) -> float:

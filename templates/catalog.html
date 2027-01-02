@@ -127,14 +127,22 @@
             var input = document.getElementById("catalogQuery");
             var box = document.getElementById("catalogSuggestions");
             var timer = null;
+            var suggestController = null;
             function hide() { box.hidden = true; input.setAttribute("aria-expanded", "false"); }
             input.addEventListener("input", function () {
                 clearTimeout(timer);
+                if (suggestController) {
+                    suggestController.abort();
+                    suggestController = null;
+                }
                 var q = input.value.trim();
                 if (q.length < 2) { hide(); return; }
                 timer = setTimeout(async function () {
+                    suggestController = typeof AbortController === "function" ? new AbortController() : null;
                     try {
-                        var r = await fetch("/api/suggestions?live=0&q=" + encodeURIComponent(q));
+                        var r = await fetch("/api/suggestions?live=0&q=" + encodeURIComponent(q), {
+                            signal: suggestController ? suggestController.signal : undefined
+                        });
                         var data = await r.json();
                         var list = data.suggestions || [];
                         if (!list.length) { hide(); return; }

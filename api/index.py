@@ -13,7 +13,8 @@ import uuid
 import warnings
 import zlib
 from collections import deque
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from threading import BoundedSemaphore, Event, Lock, Thread
 from urllib.parse import urlparse
 from xml.sax.saxutils import escape as xml_escape
@@ -63,8 +64,10 @@ from logging_utils import (
 configure_logging()
 logger = get_logger("infojoy.web")
 
-from downloader import MovieDownloader, get_download_folder
+from downloader import MovieDownloader, classify_download_error, get_download_folder
 from download_engine.errors import DownloadEngineError, DownloadErrorCode
+from download_engine.fair_scheduler import FairUserJobScheduler, get_fair_connection_budget
+from download_engine.sessions import DownloadSessionManager, is_valid_download_id
 from download_engine.media_validator import MediaValidationEngine
 from download_engine.pipeline import PipelineManager
 from download_engine.states import DownloadState
@@ -159,10 +162,13 @@ _load_dotenv_if_present(os.path.join(BASE_DIR, ".env"))
 _secret_key, SECRET_KEY_CONFIGURED = resolve_secret_key()
 
 app.secret_key = _secret_key
+_SESSION_TTL_HOURS = max(1, int(os.getenv("INFOJOY_SESSION_TTL_HOURS", "24") or "24"))
 app.config.update(
+    SESSION_COOKIE_NAME="infojoy_session",
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=IS_VERCEL,
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=_SESSION_TTL_HOURS),
     SEND_FILE_MAX_AGE_DEFAULT=86400,
 )
 
@@ -179,12 +185,18 @@ _USER_STORE = UserStore(os.getenv("INFOJOY_DB_PATH", _DEFAULT_USER_DB))
 
 
 def _current_user():
+    if hasattr(g, "_cached_user"):
+        return g._cached_user
     uid = session.get("user_id")
     if not uid:
+        g._cached_user = None
         return None
     try:
-        return _USER_STORE.get_user(int(uid))
+        user = _USER_STORE.get_user(int(uid))
+        g._cached_user = user
+        return user
     except Exception:
+        g._cached_user = None
         return None
 
 
@@ -217,6 +229,26 @@ def _csrf_token(rotate: bool = False) -> str:
     return token
 
 
+def _is_same_origin_request() -> bool:
+    """Verify Origin/Referer matches the request host when present on mutating requests."""
+    host = (request.host or "").split(":")[0].lower()
+    origin = (request.headers.get("Origin") or "").strip()
+    if origin:
+        try:
+            parsed = urlparse(origin)
+            return (parsed.hostname or "").lower() == host
+        except ValueError:
+            return False
+    referer = (request.headers.get("Referer") or "").strip()
+    if referer:
+        try:
+            parsed = urlparse(referer)
+            return (parsed.hostname or "").lower() == host
+        except ValueError:
+            return False
+    return True
+
+
 @app.before_request
 def _enforce_csrf():
     # Enforce per-tab/client locked random ID when X-Infojoy-Client-Id is explicitly sent.
@@ -234,6 +266,11 @@ def _enforce_csrf():
 
     if request.method in _CSRF_SAFE_METHODS:
         return None
+    if not _is_same_origin_request():
+        return jsonify({
+            "success": False,
+            "error": "Cross-origin state-changing request rejected.",
+        }), 403
     if not request.path.startswith(_CSRF_PROTECTED_PREFIXES):
         return None
     expected = session.get(_CSRF_SESSION_KEY) or ""
@@ -466,11 +503,26 @@ _jobs_registry_lock = Lock()
 download_lock = _jobs_registry_lock  # Backwards-compatible alias
 _download_jobs = {}
 _JOB_STORE = create_job_store()
+_SESSION_MANAGER = DownloadSessionManager(_JOB_STORE)
 _STORAGE = create_storage_backend(is_vercel=IS_VERCEL)
 _MAX_CONCURRENT_DOWNLOADS = max(1, int(os.getenv("INFOJOY_MAX_CONCURRENT_DOWNLOADS", "24") or "24"))
 _MAX_CONCURRENT_DOWNLOADS_PER_USER = max(1, int(os.getenv("INFOJOY_MAX_USER_DOWNLOADS", "4") or "4"))
 _JOB_RETENTION_SECONDS = max(60, int(os.getenv("INFOJOY_JOB_RETENTION_SECONDS", "600") or "600"))
 _MAX_STORED_FINISHED_JOBS = max(64, int(os.getenv("INFOJOY_MAX_STORED_FINISHED_JOBS", "1024") or "1024"))
+_DOWNLOAD_JOB_TIMEOUT_SECONDS = max(60, int(os.getenv("INFOJOY_DOWNLOAD_TIMEOUT", "1800") or "1800"))
+_DOWNLOAD_EXECUTOR = ThreadPoolExecutor(
+    max_workers=_MAX_CONCURRENT_DOWNLOADS,
+    thread_name_prefix="infojoy-dl-worker",
+)
+_DOWNLOAD_SCHEDULER = FairUserJobScheduler(
+    max_global_active=_MAX_CONCURRENT_DOWNLOADS,
+    max_user_active=_MAX_CONCURRENT_DOWNLOADS_PER_USER,
+    max_user_queued=max(4, _MAX_CONCURRENT_DOWNLOADS_PER_USER * 2),
+)
+_SHARED_MEDIA_VALIDATOR = MediaValidationEngine(
+    resolve_dns=False,
+    url_validator=lambda u, **kw: validate_safe_url(u, **kw),
+)
 _FILES_CACHE_TTL = float(os.getenv("INFOJOY_FILES_CACHE_TTL", "2.0") or "2.0")
 _FILES_CACHE_LOCK = Lock()
 _FILES_CACHE: dict[str, tuple[float, str, list]] = {}
@@ -604,11 +656,23 @@ def _count_active_jobs_locked(owner_id: str = None) -> int:
 def _snapshot_job_status(job: dict) -> dict:
     with job["lock"]:
         snap = job["status"].copy()
+        cached_avail = job.get("_file_available_cached")
+        did = job.get("download_id") or snap.get("download_id") or ""
     st = str(snap.get("status") or "idle").lower()
     snap["display_status"] = _display_status_for(st)
     snap["storage_backend"] = _STORAGE.backend_name
+    if did:
+        snap["download_id"] = did
+        snap["session_url"] = f"/{did}"
     if snap.get("completed") and snap.get("file_basename"):
-        snap["file_available"] = _STORAGE.exists(snap["file_basename"], owner_id=job.get("owner_id", ""))
+        if cached_avail is None:
+            if did and _STORAGE.backend_name == "local":
+                cached_avail = bool(_SESSION_MANAGER.layout.resolve_completed_media_file(did, snap["file_basename"]))
+            if not cached_avail:
+                cached_avail = _STORAGE.exists(snap["file_basename"], owner_id=job.get("owner_id", ""))
+            with job["lock"]:
+                job["_file_available_cached"] = cached_avail
+        snap["file_available"] = bool(cached_avail)
     else:
         snap["file_available"] = False
     snap["can_retry"] = st in ("error", "failed", "cancelled", "expired") and bool(job.get("details_token"))
@@ -616,7 +680,7 @@ def _snapshot_job_status(job: dict) -> dict:
 
 
 def _persist_job_snapshot(job: dict) -> None:
-    """Mirror the current job snapshot to the configured JobStore (memory or Redis)."""
+    """Mirror the current job snapshot to the configured JobStore and SessionManager."""
     try:
         snap = _snapshot_job_status(job)
         snap["_updated_at"] = time.time()
@@ -629,6 +693,9 @@ def _persist_job_snapshot(job: dict) -> None:
             snap,
             ttl=_JOB_RETENTION_SECONDS,
         )
+        did = job.get("download_id") or snap.get("download_id")
+        if did:
+            _SESSION_MANAGER.sync_from_job_status(did, snap)
     except Exception as exc:
         logger.debug("Job snapshot persistence skipped for %s: %s", job.get("id"), exc)
 
@@ -792,7 +859,40 @@ _RATE_LAST_PRUNE = 0.0
 _RATE_LIMIT_SEARCH = max(5, int(os.getenv("INFOJOY_RATE_LIMIT_SEARCH", "30") or "30"))
 _RATE_LIMIT_PROXY = max(60, int(os.getenv("INFOJOY_RATE_LIMIT_PROXY", "480") or "480"))
 _RATE_LIMIT_DOWNLOAD = max(5, int(os.getenv("INFOJOY_RATE_LIMIT_DOWNLOAD", "20") or "20"))
+_RATE_LIMIT_AUTH = max(5, int(os.getenv("INFOJOY_RATE_LIMIT_AUTH", "15") or "15"))
+_RATE_LIMIT_WATERMARK = max(3, int(os.getenv("INFOJOY_RATE_LIMIT_WATERMARK", "10") or "10"))
 _RATE_WINDOW_SEC = 60
+
+_METRICS_LOCK = Lock()
+_API_LATENCIES_MS: deque[float] = deque(maxlen=512)
+_API_REQUEST_TOTAL = 0
+_API_ERROR_TOTAL = 0
+
+
+def _record_api_metric(elapsed_ms: float | None, status_code: int) -> None:
+    global _API_REQUEST_TOTAL, _API_ERROR_TOTAL
+    with _METRICS_LOCK:
+        _API_REQUEST_TOTAL += 1
+        if status_code >= 500:
+            _API_ERROR_TOTAL += 1
+        if elapsed_ms is not None:
+            _API_LATENCIES_MS.append(float(elapsed_ms))
+
+
+def _get_api_metrics() -> dict:
+    with _METRICS_LOCK:
+        samples = sorted(_API_LATENCIES_MS)
+        total = _API_REQUEST_TOTAL
+        errors = _API_ERROR_TOTAL
+    if not samples:
+        return {"requests_total": total, "errors_5xx": errors, "avg_ms": 0.0, "p95_ms": 0.0}
+    p95_idx = min(len(samples) - 1, int(round(0.95 * (len(samples) - 1))))
+    return {
+        "requests_total": total,
+        "errors_5xx": errors,
+        "avg_ms": round(sum(samples) / len(samples), 2),
+        "p95_ms": round(samples[p95_idx], 2),
+    }
 _TRUST_PROXY_HEADERS = IS_VERCEL or os.getenv("INFOJOY_TRUST_PROXY", "0") == "1"
 
 _MAX_PROXY_CONCURRENCY = max(4, int(os.getenv("INFOJOY_MAX_PROXY_CONCURRENCY", "64") or "64"))
@@ -918,6 +1018,7 @@ def apply_perf_and_security_headers(response):
     if not request.path.startswith("/static/"):
         t0 = getattr(g, "_req_start", None)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0 if t0 is not None else None
+        _record_api_metric(elapsed_ms, response.status_code)
         req_url = request.full_path.rstrip("?") if request.query_string else request.path
         log_http_response(
             logger,
@@ -1028,44 +1129,71 @@ def _wants_json_error() -> bool:
     return best == "application/json" and request.accept_mimetypes[best] > request.accept_mimetypes["text/html"]
 
 
-@app.errorhandler(404)
-def handle_404(err):
+def _structured_error_response(code: int, title: str, message: str):
     if _wants_json_error():
-        return jsonify({"success": False, "error": "Resource not found."}), 404
+        return jsonify({
+            "success": False,
+            "code": code,
+            "error": message,
+        }), code
     return render_template(
         "error.html",
-        code=404,
-        title="Page Not Found",
-        message="The page or movie resource you requested could not be found or has expired.",
+        code=code,
+        title=title,
+        message=message,
         is_vercel=IS_VERCEL,
-    ), 404
+    ), code
+
+
+@app.errorhandler(400)
+def handle_400(err):
+    return _structured_error_response(400, "Bad Request", "The request could not be understood or was missing required parameters.")
+
+
+@app.errorhandler(401)
+def handle_401(err):
+    return _structured_error_response(401, "Unauthorized", "Authentication is required or your session has expired.")
+
+
+@app.errorhandler(403)
+def handle_403(err):
+    return _structured_error_response(403, "Forbidden", "You do not have permission to access this resource.")
+
+
+@app.errorhandler(404)
+def handle_404(err):
+    return _structured_error_response(404, "Page Not Found", "The page or movie resource you requested could not be found or has expired.")
+
+
+@app.errorhandler(408)
+def handle_408(err):
+    return _structured_error_response(408, "Request Timeout", "The request took too long to complete. Please try again.")
 
 
 @app.errorhandler(429)
 def handle_429(err):
-    if _wants_json_error():
-        return jsonify({"success": False, "error": "Too many requests. Please slow down."}), 429
-    return render_template(
-        "error.html",
-        code=429,
-        title="Too Many Requests",
-        message="You have made too many requests in a short time. Please wait a moment and try again.",
-        is_vercel=IS_VERCEL,
-    ), 429
+    return _structured_error_response(429, "Too Many Requests", "You have made too many requests in a short time. Please wait a moment and try again.")
 
 
 @app.errorhandler(500)
 def handle_500(err):
     log_error(logger, "API", "ERROR", err, message=f"Unhandled server error on {request.method} {request.path}")
-    if _wants_json_error():
-        return jsonify({"success": False, "error": "An internal server error occurred."}), 500
-    return render_template(
-        "error.html",
-        code=500,
-        title="Something Went Wrong",
-        message="An unexpected error occurred while processing your request. Please try again.",
-        is_vercel=IS_VERCEL,
-    ), 500
+    return _structured_error_response(500, "Something Went Wrong", "An unexpected error occurred while processing your request. Please try again.")
+
+
+@app.errorhandler(502)
+def handle_502(err):
+    return _structured_error_response(502, "Bad Gateway", "An upstream media or metadata service returned an invalid response.")
+
+
+@app.errorhandler(503)
+def handle_503(err):
+    return _structured_error_response(503, "Service Unavailable", "The service is temporarily busy or unavailable. Please try again shortly.")
+
+
+@app.errorhandler(504)
+def handle_504(err):
+    return _structured_error_response(504, "Gateway Timeout", "An upstream service timed out while processing your request.")
 
 
 # ============================================================
@@ -1080,7 +1208,9 @@ def health():
 
     job_store_health = _JOB_STORE.health()
     storage_health = _STORAGE.health()
+    db_health = _USER_STORE.health()
     cache_stats = get_cache_stats()
+    api_metrics = _get_api_metrics()
 
     warnings_list = []
     if not SECRET_KEY_CONFIGURED:
@@ -1091,13 +1221,16 @@ def health():
         warnings_list.append("Shared job store reported an error.")
     if not storage_health.get("ok"):
         warnings_list.append("Storage backend is unavailable.")
+    if not db_health.get("ok"):
+        warnings_list.append("User database reported an error.")
 
     api_status = "online"
     search_status = "online"
     storage_status = "online" if (storage_health.get("ok") and storage_health.get("persistent")) else ("degraded" if storage_health.get("ok") else "unavailable")
     job_store_status = "online" if job_store_health.get("ok") else "unavailable"
+    db_status = "online" if db_health.get("ok") else "unavailable"
 
-    if not job_store_health.get("ok") or not storage_health.get("ok"):
+    if not job_store_health.get("ok") or not storage_health.get("ok") or not db_health.get("ok"):
         overall_status = "unavailable"
     elif (IS_VERCEL and not SECRET_KEY_CONFIGURED) or not storage_health.get("persistent"):
         overall_status = "degraded"
@@ -1112,7 +1245,7 @@ def health():
         "secret_key_configured": SECRET_KEY_CONFIGURED,
         "active_download_jobs": active_jobs,
         "components": {
-            "api": {"status": api_status, "label": "API Server"},
+            "api": {"status": api_status, "label": "API Server", **api_metrics},
             "search": {
                 "status": search_status,
                 "label": "Search Service",
@@ -1130,15 +1263,30 @@ def health():
                 "label": "Job Store",
                 "backend": job_store_health.get("backend", "unknown"),
             },
+            "database": {
+                "status": db_status,
+                "label": "User Database",
+                **db_health,
+            },
+        },
+        "workers": {
+            "download_max_workers": _MAX_CONCURRENT_DOWNLOADS,
+            "download_active": active_jobs,
+            "watermark_max_workers": _MAX_CONCURRENT_WATERMARKS,
+            "fair_scheduler": _DOWNLOAD_SCHEDULER.stats(),
+            "connection_budget": get_fair_connection_budget().stats(),
         },
         "warnings": warnings_list,
         "job_store": job_store_health,
         "storage": storage_health,
+        "database": db_health,
+        "metrics": api_metrics,
         "cache": cache_stats,
         "providers": get_registry().health(),
         "limits": {
             "search_per_min_per_ip": _RATE_LIMIT_SEARCH,
             "proxy_per_min_per_ip": _RATE_LIMIT_PROXY,
+            "auth_per_min_per_ip": _RATE_LIMIT_AUTH,
             "max_proxy_concurrency": _MAX_PROXY_CONCURRENCY,
             "max_concurrent_downloads": _MAX_CONCURRENT_DOWNLOADS,
         },
@@ -1651,7 +1799,13 @@ def api_discover():
     year = _clean_query_text(request.args.get("year", "all"), max_len=20)
     language = _clean_query_text(request.args.get("language", "all"), max_len=30)
     sort = _clean_query_text(request.args.get("sort", "popular"), max_len=20).lower()
-    items = filter_catalog(
+    try:
+        page = max(1, int(request.args.get("page", "1") or "1"))
+        per_page = max(1, min(100, int(request.args.get("per_page", "48") or "48")))
+    except ValueError:
+        return jsonify({"success": False, "error": "Invalid pagination parameters."}), 400
+
+    all_items = filter_catalog(
         query=query,
         media_type=media_type,
         genre=genre,
@@ -1659,7 +1813,19 @@ def api_discover():
         language=language,
         sort=sort,
     )
-    return jsonify({"success": True, "count": len(items), "items": items})
+    total = len(all_items)
+    total_pages = max(1, (total + per_page - 1) // per_page)
+    start = (page - 1) * per_page
+    paged_items = all_items[start:start + per_page]
+    return jsonify({
+        "success": True,
+        "count": len(paged_items),
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "total_pages": total_pages,
+        "items": paged_items,
+    })
 
 
 
@@ -1863,6 +2029,11 @@ def watch_page(slug: str):
 
 @app.route("/api/auth/register", methods=["POST"])
 def api_auth_register():
+    allowed, retry_after = _check_rate_limit("auth", _RATE_LIMIT_AUTH)
+    if not allowed:
+        resp = jsonify({"success": False, "error": "Too many registration attempts. Please wait."})
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
     data = request.get_json(silent=True) or {}
     user, err = _USER_STORE.register(
         data.get("username", ""),
@@ -1891,6 +2062,11 @@ def api_auth_register():
 
 @app.route("/api/auth/login", methods=["POST"])
 def api_auth_login():
+    allowed, retry_after = _check_rate_limit("auth", _RATE_LIMIT_AUTH)
+    if not allowed:
+        resp = jsonify({"success": False, "error": "Too many login attempts. Please wait before trying again."})
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
     data = request.get_json(silent=True) or {}
     user = _USER_STORE.authenticate(data.get("identifier", ""), data.get("password", ""))
     if not user:
@@ -2390,10 +2566,9 @@ def run_download(job_id: str, target_data):
                 job_status["display_status"] = "Validating"
                 job_status["message"] = "Validating media resource..."
 
-            MediaValidationEngine(
-                resolve_dns=False,
-                url_validator=validate_safe_url,
-            ).validate(final_link)
+            validation_res = _SHARED_MEDIA_VALIDATOR.validate(final_link)
+            if validation_res is not None:
+                target_data.pre_validated = validation_res
 
         with job_lock:
             if cancel_event.is_set() or job_status.get("cancel_requested", False):
@@ -2414,7 +2589,13 @@ def run_download(job_id: str, target_data):
             job_status["status"] = DownloadState.DOWNLOADING.value
             job_status["display_status"] = "Downloading"
 
-        downloader = MovieDownloader(target_data, owner_id=owner_id, job_id=job_id)
+        downloader = MovieDownloader(
+            target_data,
+            owner_id=owner_id,
+            job_id=job_id,
+            session_dir=job.get("session_dir"),
+            temp_filepath=job.get("temp_filepath"),
+        )
         with job_lock:
             if cancel_event.is_set() or job_status.get("cancel_requested", False):
                 cancel_event.set()
@@ -2546,18 +2727,7 @@ def run_download(job_id: str, target_data):
             job["finished_at"] = time.time()
     except Exception as e:
         log_error(logger, "API", "DOWNLOAD", e, message=f"Download job {job_id[:8]} failed", level=logging.WARNING)
-        public_err = "Download failed due to a network or server error."
-        err_code = DownloadErrorCode.RESOURCE_UNAVAILABLE.value
-        if isinstance(e, ValueError):
-            # ValueError messages in MovieDownloader are safe user-facing messages
-            public_err = str(e)
-        elif isinstance(e, requests.exceptions.Timeout):
-            public_err = "Connection to media server timed out."
-            err_code = DownloadErrorCode.NETWORK_TIMEOUT.value
-        elif isinstance(e, requests.exceptions.ConnectionError):
-            public_err = "Could not connect to media server."
-        elif isinstance(e, requests.exceptions.HTTPError):
-            public_err = "Media server rejected the download request."
+        err_code, public_err = classify_download_error(e)
         with job_lock:
             job_status["running"] = False
             if cancel_event.is_set() or job_status.get("cancel_requested"):
@@ -2584,6 +2754,10 @@ def run_download(job_id: str, target_data):
     finally:
         with job_lock:
             job["downloader"] = None
+        movie_key = job.get("movie_key") or ""
+        if movie_key:
+            _JOB_STORE.release_active_key(owner_id, movie_key, job_id)
+        _JOB_STORE.release_user_slot(owner_id, job_id)
         _persist_job_snapshot(job)
 
 
@@ -2625,6 +2799,10 @@ def _launch_download_job(owner_id: str, details_token: str, req_or_token_data):
         "message": "Starting turbo download...",
     })
 
+    claimed_id = _JOB_STORE.claim_active_key(owner_id, movie_key, job_id, ttl=_DOWNLOAD_JOB_TIMEOUT_SECONDS)
+    if claimed_id != job_id:
+        return claimed_id, 200, None
+
     with _jobs_registry_lock:
         _prune_finished_jobs_locked()
         # Prevent duplicate active jobs for the same user + content + quality
@@ -2632,34 +2810,50 @@ def _launch_download_job(owner_id: str, details_token: str, req_or_token_data):
             if existing_job["owner_id"] == owner_id and existing_job.get("movie_key") == movie_key:
                 with existing_job["lock"]:
                     if existing_job["status"].get("running"):
+                        _JOB_STORE.release_active_key(owner_id, movie_key, job_id)
                         return existing_id, 200, None
 
-    if _JOB_STORE.backend_name != "memory":
-        try:
-            for stored in _JOB_STORE.list_owner_snapshots(owner_id, limit=20):
-                if stored.get("running") and _movie_job_key(
-                    stored.get("movie_name", ""),
-                    stored.get("quality", ""),
-                    stored.get("content_type", "movie"),
-                    stored.get("content_id", ""),
-                ) == movie_key:
-                    if stored.get("job_id"):
-                        return stored["job_id"], 200, None
-        except Exception:
-            pass
-
-    with _jobs_registry_lock:
-        _prune_finished_jobs_locked()
         if _count_active_jobs_locked(owner_id=owner_id) >= _MAX_CONCURRENT_DOWNLOADS_PER_USER:
+            _JOB_STORE.release_active_key(owner_id, movie_key, job_id)
             return None, 429, (
                 f"You already have {_MAX_CONCURRENT_DOWNLOADS_PER_USER} active downloads in your workspace. "
                 "Wait for one to finish or cancel one before starting another."
             )
-        if _count_active_jobs_locked() >= _MAX_CONCURRENT_DOWNLOADS:
-            return None, 429, "Server download capacity reached. Please try again shortly."
+        if not _JOB_STORE.claim_user_slot(owner_id, job_id, _MAX_CONCURRENT_DOWNLOADS_PER_USER, ttl=_DOWNLOAD_JOB_TIMEOUT_SECONDS):
+            _JOB_STORE.release_active_key(owner_id, movie_key, job_id)
+            return None, 429, (
+                f"You already have {_MAX_CONCURRENT_DOWNLOADS_PER_USER} active downloads in your workspace. "
+                "Wait for one to finish or cancel one before starting another."
+            )
+
+        sess_doc = _SESSION_MANAGER.create_session(
+            owner_id=owner_id,
+            job_id=job_id,
+            movie_name=req.content_title,
+            quality=req.quality,
+            content_type=req.content_type,
+            content_id=req.content_id,
+            language=req.language,
+            poster=req.poster,
+            qualities=req.qualities,
+            details_url=url_for("movie_details", t=details_token) if details_token else "",
+        )
+        download_id = sess_doc["download_id"]
+        try:
+            session_dir = _SESSION_MANAGER.layout.session_dir(download_id, create=True)
+            temp_filepath = _SESSION_MANAGER.layout.temp_part_path(download_id)
+        except Exception:
+            session_dir = None
+            temp_filepath = None
+
+        job_status["download_id"] = download_id
+        job_status["session_url"] = f"/{download_id}"
 
         _download_jobs[job_id] = job_entry = {
             "id": job_id,
+            "download_id": download_id,
+            "session_dir": session_dir,
+            "temp_filepath": temp_filepath,
             "owner_id": owner_id,
             "lock": job_lock,
             "status": job_status,
@@ -2674,13 +2868,13 @@ def _launch_download_job(owner_id: str, details_token: str, req_or_token_data):
 
     _persist_job_snapshot(job_entry)
 
-    thread = Thread(
-        target=run_download,
-        args=(job_id, restored),
-        name=f"infojoy-dl-{job_id[:8]}",
-        daemon=True,
-    )
-    thread.start()
+    accepted, _ = _DOWNLOAD_SCHEDULER.submit(owner_id, job_id, run_download, job_id, restored)
+    if not accepted:
+        with _jobs_registry_lock:
+            _download_jobs.pop(job_id, None)
+        _JOB_STORE.release_active_key(owner_id, movie_key, job_id)
+        _JOB_STORE.release_user_slot(owner_id, job_id)
+        return None, 429, "Your download queue is full. Please wait for an active download to finish."
     return job_id, 200, None
 
 
@@ -2741,9 +2935,12 @@ def start_download():
     if err:
         return jsonify({"success": False, "error": err}), code
 
+    did = _SESSION_MANAGER.get_download_id_for_job(job_id) or ""
     return jsonify({
         "success": True,
         "job_id": job_id,
+        "download_id": did,
+        "session_url": f"/{did}" if did else "",
         "content_type": req.content_type,
         "content_id": req.content_id,
         "filename": req.filename,
@@ -2803,9 +3000,12 @@ def retry_download():
     if launch_err:
         return jsonify({"success": False, "error": launch_err}), launch_code
 
+    did = _SESSION_MANAGER.get_download_id_for_job(new_job_id) or ""
     return jsonify({
         "success": True,
         "job_id": new_job_id,
+        "download_id": did,
+        "session_url": f"/{did}" if did else "",
         "message": "Download restarted",
     })
 
@@ -2934,6 +3134,34 @@ def cancel_download():
             downloader_ref.cancel()
         except Exception:
             pass
+    elif _DOWNLOAD_SCHEDULER.cancel_queued(job_id):
+        with job["lock"]:
+            job["status"].update({
+                "status": "cancelled",
+                "running": False,
+                "completed": False,
+                "cancelled": True,
+                "cancel_requested": False,
+                "percentage": 0,
+                "downloaded": 0,
+                "speed": 0,
+                "connections": 0,
+                "error": None,
+                "message": "Download cancelled",
+                "eta": "00:00",
+            })
+            job["finished_at"] = time.time()
+        movie_key = job.get("movie_key") or ""
+        if movie_key:
+            _JOB_STORE.release_active_key(owner_id, movie_key, job_id)
+        _JOB_STORE.release_user_slot(owner_id, job_id)
+        _persist_job_snapshot(job)
+        return jsonify({
+            "success": True,
+            "job_id": job_id,
+            "status": "cancelled",
+            "message": "Download cancelled",
+        })
 
     if already_cancelling:
         return jsonify({
@@ -3201,6 +3429,12 @@ def download_file(filename):
         return redirect(signed_url, code=302)
 
     full_path = _STORAGE.resolve_local_path(safe_name, owner_id=owner_id)
+    if (not full_path or not os.path.isfile(full_path)) and _STORAGE.backend_name == "local":
+        for sess in _SESSION_MANAGER.list_owner_sessions(owner_id, limit=50):
+            cand = _SESSION_MANAGER.layout.resolve_completed_media_file(sess["download_id"], safe_name, exact_only=True)
+            if cand and os.path.isfile(cand):
+                full_path = cand
+                break
     if not full_path or not os.path.isfile(full_path):
         if wants_json:
             return jsonify({
@@ -3251,6 +3485,12 @@ def delete_file():
     ok, code, msg = _STORAGE.delete(safe_name, owner_id=owner_id)
     if not ok:
         return jsonify({"success": False, "error": msg}), code
+    with _jobs_registry_lock:
+        for job in _download_jobs.values():
+            if job.get("owner_id") == owner_id:
+                with job["lock"]:
+                    if job["status"].get("file_basename") == safe_name:
+                        job["_file_available_cached"] = False
     _invalidate_files_cache(owner_id)
     return jsonify({"success": True, "message": msg})
 
@@ -3263,6 +3503,43 @@ _watermark_jobs_lock = Lock()
 _watermark_jobs: dict[str, dict] = {}
 _WATERMARK_DIR = os.path.join("/tmp" if IS_VERCEL else BASE_DIR, "watermark_workspace")
 _MAX_WATERMARK_UPLOAD_BYTES = max(10, int(os.getenv("INFOJOY_MAX_WATERMARK_UPLOAD_MB", "250") or "250")) * 1024 * 1024
+_MAX_CONCURRENT_WATERMARKS = max(1, int(os.getenv("INFOJOY_MAX_CONCURRENT_WATERMARKS", "8") or "8"))
+_MAX_CONCURRENT_WATERMARKS_PER_USER = max(1, int(os.getenv("INFOJOY_MAX_USER_WATERMARKS", "2") or "2"))
+_WATERMARK_RETENTION_SECONDS = max(60, int(os.getenv("INFOJOY_WATERMARK_RETENTION_SECONDS", "1800") or "1800"))
+_WATERMARK_EXECUTOR = ThreadPoolExecutor(
+    max_workers=_MAX_CONCURRENT_WATERMARKS,
+    thread_name_prefix="infojoy-wm-worker",
+)
+
+
+def _prune_finished_watermark_jobs_locked(now: float | None = None) -> None:
+    if now is None:
+        now = time.time()
+    finished = []
+    for jid, job in list(_watermark_jobs.items()):
+        with job["lock"]:
+            is_running = bool(job["status"].get("running"))
+        finished_at = job.get("finished_at")
+        if not is_running and finished_at is not None:
+            if now - finished_at > _WATERMARK_RETENTION_SECONDS:
+                _watermark_jobs.pop(jid, None)
+            else:
+                finished.append((finished_at, jid))
+    if len(finished) > 256:
+        finished.sort()
+        for _, jid in finished[: len(finished) - 256]:
+            _watermark_jobs.pop(jid, None)
+
+
+def _count_active_watermark_jobs_locked(owner_id: str | None = None) -> int:
+    count = 0
+    for job in _watermark_jobs.values():
+        if owner_id is not None and job.get("owner_id") != owner_id:
+            continue
+        with job["lock"]:
+            if job["status"].get("running"):
+                count += 1
+    return count
 
 
 def _owner_watermark_dir(owner_id: str) -> str:
@@ -3282,6 +3559,7 @@ def _snapshot_watermark_job(job: dict) -> dict:
 
 def _get_owner_watermark_jobs(owner_id: str, limit: int = 20) -> list[dict]:
     with _watermark_jobs_lock:
+        _prune_finished_watermark_jobs_locked()
         owned = [j for j in _watermark_jobs.values() if j["owner_id"] == owner_id]
     owned.sort(key=lambda j: j["created_at"], reverse=True)
     return [_snapshot_watermark_job(j) for j in owned[:limit]]
@@ -3291,6 +3569,7 @@ def _get_watermark_job_for_owner(job_id: str, owner_id: str):
     if not job_id or not _JOB_ID_RE.fullmatch(job_id):
         return None, 400, "Invalid watermark job ID."
     with _watermark_jobs_lock:
+        _prune_finished_watermark_jobs_locked()
         job = _watermark_jobs.get(job_id)
     if not job:
         return None, 404, "Watermark job not found or expired."
@@ -3380,6 +3659,7 @@ def _run_watermark_job(job_id: str) -> None:
                 "message": "Watermark processing failed.",
             })
     finally:
+        job["finished_at"] = time.time()
         if job.get("delete_input_after") and job.get("input_path"):
             try:
                 if os.path.isfile(job["input_path"]):
@@ -3447,6 +3727,12 @@ def api_watermark_jobs():
 
 @app.route("/api/watermark/process", methods=["POST"])
 def api_watermark_process():
+    allowed, retry_after = _check_rate_limit("watermark", _RATE_LIMIT_WATERMARK)
+    if not allowed:
+        resp = jsonify({"success": False, "error": f"Too many watermark requests. Please wait {retry_after} seconds."})
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
+
     owner_id = _get_owner_id()
 
     if request.content_type and "multipart/form-data" in request.content_type.lower():
@@ -3577,9 +3863,17 @@ def api_watermark_process():
     }
 
     with _watermark_jobs_lock:
+        _prune_finished_watermark_jobs_locked()
+        if _count_active_watermark_jobs_locked(owner_id=owner_id) >= _MAX_CONCURRENT_WATERMARKS_PER_USER:
+            return jsonify({
+                "success": False,
+                "error": f"You already have {_MAX_CONCURRENT_WATERMARKS_PER_USER} active watermark jobs. Wait for one to finish.",
+            }), 429
+        if _count_active_watermark_jobs_locked() >= _MAX_CONCURRENT_WATERMARKS:
+            return jsonify({"success": False, "error": "Server watermark capacity reached. Please try again shortly."}), 429
         _watermark_jobs[job_id] = job_entry
 
-    Thread(target=_run_watermark_job, args=(job_id,), name=f"infojoy-wm-{job_id[:8]}", daemon=True).start()
+    _WATERMARK_EXECUTOR.submit(_run_watermark_job, job_id)
     return jsonify({
         "success": True,
         "job_id": job_id,
@@ -3652,6 +3946,144 @@ def api_watermark_delete():
         except OSError:
             pass
     return jsonify({"success": True})
+
+
+# ============================================================
+# INDEPENDENT SESSION-BASED DOWNLOAD API & ROUTING
+# ============================================================
+
+
+def _resolve_session_job(download_id: str, owner_id: str):
+    """Return (session_dict, live_job_dict_or_None, http_status, err_msg)."""
+    sess, code, err = _SESSION_MANAGER.get_session_for_owner(download_id, owner_id)
+    if err:
+        return None, None, code, err
+    jid = sess.get("job_id") or ""
+    live_job = None
+    if jid:
+        with _jobs_registry_lock:
+            live_job = _download_jobs.get(jid)
+        if live_job is not None and live_job.get("owner_id") == owner_id:
+            snap = _snapshot_job_status(live_job)
+            updated = _SESSION_MANAGER.sync_from_job_status(download_id, snap)
+            if updated:
+                sess = dict(updated)
+                if "metadata" in (sess or {}):
+                    pass
+    return sess, live_job, 200, None
+
+
+@app.route("/api/download/create", methods=["POST"])
+def api_download_create():
+    """Create an independent download session and enqueue it in the fair scheduler."""
+    return start_download()
+
+
+@app.route("/api/download/history")
+def api_download_history():
+    """Return independent download session history belonging strictly to the current user."""
+    owner_id = _get_owner_id()
+    sessions = _SESSION_MANAGER.list_owner_sessions(owner_id, limit=50)
+    return jsonify({
+        "success": True,
+        "user_id": owner_id,
+        "short_id": _format_short_owner_id(owner_id),
+        "sessions": sessions,
+    })
+
+
+@app.route("/api/download/<download_id>/status")
+def api_download_session_status(download_id: str):
+    owner_id = _get_owner_id()
+    sess, _live, code, err = _resolve_session_job(download_id, owner_id)
+    if err:
+        return jsonify({"success": False, "error": err}), code
+    return jsonify({"success": True, "session": sess})
+
+
+@app.route("/api/download/<download_id>/metadata")
+def api_download_session_metadata(download_id: str):
+    owner_id = _get_owner_id()
+    sess, _live, code, err = _resolve_session_job(download_id, owner_id)
+    if err:
+        return jsonify({"success": False, "error": err}), code
+    meta = sess.get("metadata") or {
+        "download_id": sess["download_id"],
+        "movie_name": sess.get("movie_name", ""),
+        "quality": sess.get("quality", ""),
+        "content_type": sess.get("content_type", "movie"),
+        "content_id": sess.get("content_id", ""),
+        "created_at": sess.get("created_at", ""),
+    }
+    return jsonify({"success": True, "metadata": meta})
+
+
+@app.route("/api/download/<download_id>/cancel", methods=["POST"])
+def api_download_session_cancel(download_id: str):
+    owner_id = _get_owner_id()
+    sess, _live, code, err = _resolve_session_job(download_id, owner_id)
+    if err:
+        return jsonify({"success": False, "error": err}), code
+    jid = sess.get("job_id") or ""
+    if not jid:
+        return jsonify({"success": False, "error": "No active job for this session."}), 400
+    # Delegate to the unified cancellation logic using the verified job_id
+    with app.test_request_context(
+        "/cancel_download",
+        method="POST",
+        json={"job_id": jid},
+        headers=dict(request.headers),
+    ):
+        session["infojoy_uid"] = owner_id
+        return cancel_download()
+
+
+@app.route("/api/download/<download_id>/file")
+def api_download_session_file(download_id: str):
+    owner_id = _get_owner_id()
+    sess, _live, code, err = _resolve_session_job(download_id, owner_id)
+    if err:
+        return jsonify({"success": False, "error": err}), code
+    if sess.get("status") != "completed":
+        return jsonify({"success": False, "error": "Download is not completed yet."}), 409
+
+    preferred = sess.get("file_basename") or ""
+    local_path = _SESSION_MANAGER.layout.resolve_completed_media_file(download_id, preferred)
+    if local_path and os.path.isfile(local_path):
+        dl_name = os.path.basename(local_path)
+        return send_from_directory(
+            os.path.dirname(local_path),
+            dl_name,
+            as_attachment=(request.args.get("inline") != "1"),
+            download_name=dl_name,
+        )
+    if preferred:
+        return download_file(preferred)
+    return jsonify({"success": False, "error": "Session file not found or expired."}), 404
+
+
+@app.route("/<download_id>")
+def download_session_page(download_id: str):
+    """Render an independent download session page at /<download_id>."""
+    if not is_valid_download_id(download_id):
+        abort(404)
+    owner_id = _get_owner_id()
+    sess, _live, code, err = _resolve_session_job(download_id, owner_id)
+    if err:
+        return render_template(
+            "error.html",
+            code=code,
+            title="Session Not Found" if code == 404 else "Access Denied",
+            message=err,
+            is_vercel=IS_VERCEL,
+        ), code
+    return render_template(
+        "session.html",
+        session_data=sess,
+        download_id=download_id,
+        short_id=_format_short_owner_id(owner_id),
+        is_vercel=IS_VERCEL,
+    )
 
 
 # ============================================================

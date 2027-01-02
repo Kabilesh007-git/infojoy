@@ -441,13 +441,33 @@
             }
 
             if (movieInput && suggestionsEl) {
+                let suggestController = null;
+                suggestionsEl.addEventListener("click", (e) => {
+                    const btn = e.target.closest(".suggestion-item");
+                    if (!btn) return;
+                    const itemId = btn.getAttribute("data-id");
+                    if (itemId) {
+                        window.location.href = "/title/" + encodeURIComponent(itemId);
+                        return;
+                    }
+                    movieInput.value = btn.getAttribute("data-title");
+                    suggestionsEl.setAttribute("hidden", "");
+                    movieForm.submit();
+                });
                 movieInput.addEventListener("input", () => {
                     clearTimeout(debounceTimer);
+                    if (suggestController) {
+                        suggestController.abort();
+                        suggestController = null;
+                    }
                     const q = movieInput.value.trim();
                     if (q.length < 2) { suggestionsEl.setAttribute("hidden", ""); return; }
                     debounceTimer = setTimeout(async () => {
+                        suggestController = typeof AbortController === "function" ? new AbortController() : null;
                         try {
-                            const r = await fetch(`/api/suggestions?q=${encodeURIComponent(q)}`);
+                            const r = await fetch(`/api/suggestions?q=${encodeURIComponent(q)}`, {
+                                signal: suggestController ? suggestController.signal : undefined
+                            });
                             const data = await r.json();
                             const list = data.suggestions || [];
                             if (!list.length) { suggestionsEl.setAttribute("hidden", ""); return; }
@@ -461,18 +481,6 @@
                                 </button>
                             `).join("");
                             suggestionsEl.removeAttribute("hidden");
-                            suggestionsEl.querySelectorAll(".suggestion-item").forEach((btn) => {
-                                btn.addEventListener("click", () => {
-                                    const itemId = btn.getAttribute("data-id");
-                                    if (itemId) {
-                                        window.location.href = "/title/" + encodeURIComponent(itemId);
-                                        return;
-                                    }
-                                    movieInput.value = btn.getAttribute("data-title");
-                                    suggestionsEl.setAttribute("hidden", "");
-                                    movieForm.submit();
-                                });
-                            });
                         } catch (e) {}
                     }, 220);
                 });

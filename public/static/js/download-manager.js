@@ -100,6 +100,7 @@
     function notify(job) {
         listeners.forEach(function (fn) { try { fn(job); } catch (e) { /* listener only */ } });
         updateBadges();
+        syncElapsedTimer();
     }
     function updateBadges() {
         var count = jobs.filter(isActive).length;
@@ -600,10 +601,19 @@
         if (expectedGen !== undefined && expectedGen !== job.pollGen) return;
         if (["queued", "resolving", "validating", "downloading", "connecting", "cancelling", "finalizing"].indexOf(job.status) === -1) return;
         var myGen = expectedGen !== undefined ? expectedGen : job.pollGen;
+        if (job.pollController) {
+            try { job.pollController.abort(); } catch (e) {}
+        }
+        var controller = typeof AbortController === "function" ? new AbortController() : null;
+        job.pollController = controller;
         try {
             var url = "/download_status" + (job.serverJobId
                 ? "?job_id=" + encodeURIComponent(job.serverJobId) : "");
-            var resp = await fetch(url, { cache: "no-store", headers: clientHeaders() });
+            var resp = await fetch(url, {
+                cache: "no-store",
+                headers: clientHeaders(),
+                signal: controller ? controller.signal : undefined
+            });
             if (myGen !== job.pollGen) return;
             var data = await resp.json().catch(function () { return {}; });
             if (!resp.ok) throw new Error(data.error || "Download job expired. Start again.");
@@ -613,14 +623,18 @@
                 job.pollTimer = setTimeout(function () { pollLocal(job, myGen); }, interval);
             } else { pump(); }
         } catch (err) {
+            if (err && err.name === "AbortError") return;
             if (myGen !== job.pollGen) return;
             job.pollFailures = (job.pollFailures || 0) + 1;
             if (job.pollFailures >= 5) {
                 setStatus(job, "failed", err.message || "Lost connection to the download service.");
                 pump();
             } else {
-                job.pollTimer = setTimeout(function () { pollLocal(job, myGen); }, 1500 * job.pollFailures);
+                var backoffMs = Math.min(15000, 1000 * Math.pow(2, job.pollFailures - 1));
+                job.pollTimer = setTimeout(function () { pollLocal(job, myGen); }, backoffMs);
             }
+        } finally {
+            if (job.pollController === controller) job.pollController = null;
         }
     }
     async function runLocal(job) {
@@ -640,6 +654,8 @@
                     throw new Error(data.error || ("Request failed (HTTP " + resp.status + ")."));
                 }
                 job.serverJobId = data.job_id || "";
+                job.downloadId = data.download_id || "";
+                job.sessionUrl = data.session_url || "";
             }
             setStatus(job, "downloading", "");
             pollLocal(job);
@@ -734,15 +750,29 @@
         }
     });
 
-    /* Elapsed clock for jobs whose telemetry is otherwise quiet. */
-    setInterval(function () {
-        jobs.forEach(function (job) {
-            if (job.status === "downloading" && job.mode === "web") {
-                job.elapsed = job.elapsedBase + (performance.now() - job.startedAt) / 1000;
-                tick(job);
-            }
+    /* Elapsed clock only runs while at least one web download is active. */
+    var elapsedTimer = null;
+    function syncElapsedTimer() {
+        var needsTimer = jobs.some(function (j) {
+            return j.status === "downloading" && j.mode === "web";
         });
-    }, 500);
+        if (needsTimer && !elapsedTimer) {
+            elapsedTimer = setInterval(function () {
+                var anyActive = false;
+                jobs.forEach(function (job) {
+                    if (job.status === "downloading" && job.mode === "web") {
+                        anyActive = true;
+                        job.elapsed = job.elapsedBase + (performance.now() - job.startedAt) / 1000;
+                        tick(job);
+                    }
+                });
+                if (!anyActive) syncElapsedTimer();
+            }, 500);
+        } else if (!needsTimer && elapsedTimer) {
+            clearInterval(elapsedTimer);
+            elapsedTimer = null;
+        }
+    }
 
     render();
     window.InfojoyDownloads = {

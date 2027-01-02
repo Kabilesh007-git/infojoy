@@ -74,6 +74,9 @@
     const statusRefreshBtn = document.getElementById("statusRefreshBtn");
 
     let healthTimer = null;
+    let healthFailures = 0;
+    let lastHealthCheckAt = 0;
+    let healthInFlight = false;
 
     function formatComponentState(state) {
         const s = String(state || "").toLowerCase();
@@ -96,9 +99,15 @@
         statusText.textContent = label;
     }
 
-    async function checkSystemHealth() {
+    async function checkSystemHealth(force) {
         if (!statusBtn) return;
+        if (healthInFlight) return;
+        const nowMs = Date.now();
+        if (!force && lastHealthCheckAt && (nowMs - lastHealthCheckAt) < 10000) {
+            return;
+        }
         clearTimeout(healthTimer);
+        healthInFlight = true;
 
         if (typeof navigator !== "undefined" && navigator.onLine === false) {
             setGlobalState("unavailable", "Offline");
@@ -174,7 +183,9 @@
                 const now = new Date();
                 statusCheckedAt.textContent = "Checked " + now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
             }
+            healthFailures = 0;
         } catch (err) {
+            healthFailures += 1;
             setGlobalState("unavailable", "Service unavailable");
             applyComponentValue(statusConnVal, "unavailable");
             applyComponentValue(statusApiVal, "unavailable");
@@ -184,9 +195,14 @@
             if (statusEnvLabel) statusEnvLabel.textContent = "Unreachable";
             if (statusCheckedAt) statusCheckedAt.textContent = "Health check failed";
         } finally {
+            healthInFlight = false;
+            lastHealthCheckAt = Date.now();
             if (abortId) clearTimeout(abortId);
-            const nextMs = document.hidden ? 60000 : 30000;
-            healthTimer = setTimeout(checkSystemHealth, nextMs);
+            const baseMs = document.hidden ? 60000 : 30000;
+            const backoffMs = healthFailures > 0
+                ? Math.min(240000, baseMs * Math.pow(2, Math.min(healthFailures - 1, 3)))
+                : baseMs;
+            healthTimer = setTimeout(function () { checkSystemHealth(true); }, backoffMs);
         }
     }
 
@@ -196,7 +212,7 @@
             const isOpen = !statusPopover.hidden;
             statusPopover.hidden = isOpen;
             statusBtn.setAttribute("aria-expanded", String(!isOpen));
-            if (!isOpen) checkSystemHealth();
+            if (!isOpen) checkSystemHealth(true);
         });
 
         document.addEventListener("click", function (event) {
@@ -217,17 +233,19 @@
         if (statusRefreshBtn) {
             statusRefreshBtn.addEventListener("click", function () {
                 setGlobalState("connecting", "Connecting");
-                checkSystemHealth();
+                checkSystemHealth(true);
             });
         }
 
-        window.addEventListener("online", checkSystemHealth);
-        window.addEventListener("offline", checkSystemHealth);
+        window.addEventListener("online", function () { checkSystemHealth(true); });
+        window.addEventListener("offline", function () { checkSystemHealth(true); });
         document.addEventListener("visibilitychange", function () {
-            if (!document.hidden) checkSystemHealth();
+            if (!document.hidden && (Date.now() - lastHealthCheckAt) >= 15000) {
+                checkSystemHealth(true);
+            }
         });
 
-        checkSystemHealth();
+        checkSystemHealth(true);
     }
 })();
 

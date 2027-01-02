@@ -40,6 +40,10 @@ class DownloadErrorCode(str, Enum):
     SSRF_BLOCKED = "SSRF_BLOCKED"
     FILE_TOO_LARGE = "FILE_TOO_LARGE"
     INVALID_STATE_TRANSITION = "INVALID_STATE_TRANSITION"
+    DNS_FAILURE = "dns_failure"
+    RATE_LIMITED = "rate_limited"
+    UPSTREAM_SERVER_ERROR = "upstream_server_error"
+    WORKER_QUEUE_EXHAUSTED = "worker_queue_exhausted"
 
 
 _DEFAULT_USER_MESSAGES: dict[DownloadErrorCode, str] = {
@@ -72,12 +76,19 @@ _DEFAULT_USER_MESSAGES: dict[DownloadErrorCode, str] = {
     DownloadErrorCode.SSRF_BLOCKED: "The requested URL was blocked by security policy.",
     DownloadErrorCode.FILE_TOO_LARGE: "The media file exceeds the maximum allowed size.",
     DownloadErrorCode.INVALID_STATE_TRANSITION: "Invalid download state transition.",
+    DownloadErrorCode.DNS_FAILURE: "Could not resolve the media server hostname (DNS failure).",
+    DownloadErrorCode.RATE_LIMITED: "The media server is rate-limiting requests (HTTP 429). Please wait and retry.",
+    DownloadErrorCode.UPSTREAM_SERVER_ERROR: "The media server encountered an internal error (HTTP 5xx).",
+    DownloadErrorCode.WORKER_QUEUE_EXHAUSTED: "Download worker queue is full. Please try again shortly.",
 }
 
 _RETRYABLE_CODES: frozenset[DownloadErrorCode] = frozenset({
     DownloadErrorCode.NETWORK_TIMEOUT,
+    DownloadErrorCode.RATE_LIMITED,
+    DownloadErrorCode.UPSTREAM_SERVER_ERROR,
     DownloadErrorCode.RESOURCE_UNAVAILABLE,
     DownloadErrorCode.STORAGE_ERROR,
+    DownloadErrorCode.WORKER_QUEUE_EXHAUSTED,
 })
 
 

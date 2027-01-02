@@ -18,37 +18,54 @@ _RE_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 class UserStore:
-    """Thread-safe SQLite store for user authentication, watchlists, and viewing history."""
+    """Thread-safe SQLite store for user authentication, watchlists, and viewing history.
+
+    Uses SQLite WAL mode + thread-local connection reuse so concurrent readers never
+    block each other while writes are serialized safely.
+    """
 
     def __init__(self, db_path: str):
         self.db_path = db_path
         self._lock = threading.Lock()
+        self._local = threading.local()
+        self._wal_enabled = False
         parent = os.path.dirname(os.path.abspath(db_path))
         if parent:
             os.makedirs(parent, exist_ok=True)
         self._init_schema()
 
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        """Yield a connection that is committed/rolled back and always closed.
-
-        ``sqlite3.Connection`` as a context manager only commits; it does not
-        close, which leaks handles and locks the DB file on Windows.
-        """
+    def _get_connection(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            return conn
         conn = sqlite3.connect(self.db_path, timeout=10, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        self._local.conn = conn
+        return conn
+
+    @contextmanager
+    def _connect(self, *, write: bool = True) -> Iterator[sqlite3.Connection]:
+        """Yield a thread-local connection with automatic commit/rollback."""
+        conn = self._get_connection()
         try:
             yield conn
-            conn.commit()
+            if write:
+                conn.commit()
         except BaseException:
-            conn.rollback()
+            if write:
+                conn.rollback()
             raise
-        finally:
-            conn.close()
 
     def _init_schema(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connect(write=True) as conn:
+            try:
+                mode_row = conn.execute("PRAGMA journal_mode=WAL").fetchone()
+                self._wal_enabled = bool(mode_row and str(mode_row[0]).lower() == "wal")
+            except sqlite3.Error:
+                self._wal_enabled = False
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS users (
@@ -72,6 +89,8 @@ class UserStore:
                     PRIMARY KEY (user_id, item_id),
                     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
+                CREATE INDEX IF NOT EXISTS idx_watchlist_user_added
+                    ON watchlist (user_id, added_at DESC);
                 CREATE TABLE IF NOT EXISTS history (
                     user_id INTEGER NOT NULL,
                     item_id TEXT NOT NULL,
@@ -86,8 +105,24 @@ class UserStore:
                     PRIMARY KEY (user_id, item_id),
                     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
+                CREATE INDEX IF NOT EXISTS idx_history_user_viewed
+                    ON history (user_id, viewed_at DESC);
                 """
             )
+
+    def health(self) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        try:
+            with self._connect(write=False) as conn:
+                conn.execute("SELECT 1").fetchone()
+            return {
+                "backend": "sqlite",
+                "ok": True,
+                "wal_mode": self._wal_enabled,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        except Exception as exc:
+            return {"backend": "sqlite", "ok": False, "error": str(exc)}
 
     @staticmethod
     def _public_user(row: sqlite3.Row) -> dict[str, Any]:
@@ -136,7 +171,7 @@ class UserStore:
         pwd = str(password or "")
         if not ident or not pwd:
             return None
-        with self._lock, self._connect() as conn:
+        with self._connect(write=False) as conn:
             row = conn.execute(
                 "SELECT * FROM users WHERE username = ? OR email = ?",
                 (ident, ident.lower()),
@@ -146,7 +181,7 @@ class UserStore:
             return self._public_user(row)
 
     def get_user(self, user_id: int) -> Optional[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._connect(write=False) as conn:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
             return self._public_user(row) if row else None
 
@@ -170,7 +205,7 @@ class UserStore:
             return self._public_user(updated)
 
     def get_watchlist(self, user_id: int) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._connect(write=False) as conn:
             rows = conn.execute(
                 """
                 SELECT item_id AS id, title, poster, year, rating, media_type, added_at
@@ -224,7 +259,7 @@ class UserStore:
         return self.get_watchlist(user_id)
 
     def get_history(self, user_id: int, limit: int = 20) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._connect(write=False) as conn:
             rows = conn.execute(
                 """
                 SELECT item_id AS id, title, poster, year, rating, media_type,

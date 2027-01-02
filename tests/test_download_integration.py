@@ -227,6 +227,7 @@ class TestDownloadIntegration(unittest.TestCase):
             patch.object(processing_unit.request_generator, "_fetch_html", side_effect=[html_page, html_qualities, html_stage3, html_stage5]),
             patch.object(web, "validate_safe_url", side_effect=_allow_local_test_url),
             patch.object(di, "validate_safe_url", side_effect=_allow_local_test_url),
+            patch.object(processing_unit, "validate_safe_url", side_effect=_allow_local_test_url),
             patch.object(dl_mod, "assert_safe_url", side_effect=_assert_local_test_url),
             patch.object(security, "assert_safe_url", side_effect=_assert_local_test_url),
         ):
@@ -269,10 +270,10 @@ class TestDownloadIntegration(unittest.TestCase):
             self.assertEqual(final["percentage"], 100)
             self.assertTrue(final["file_available"])
 
-            out_path = os.path.join(self.tmpdir.name, final["file_basename"])
-            self.assertTrue(os.path.isfile(out_path))
-            with open(out_path, "rb") as f:
-                downloaded_bytes = f.read()
+            dl_resp = self.client.get(f"/download_file/{final['file_basename']}")
+            self.assertEqual(dl_resp.status_code, 200)
+            downloaded_bytes = dl_resp.data
+            dl_resp.close()
             self.assertEqual(len(downloaded_bytes), len(_MOVIE_BYTES))
             self.assertEqual(_sha256(downloaded_bytes), _sha256(_MOVIE_BYTES))
 
@@ -292,6 +293,7 @@ class TestDownloadIntegration(unittest.TestCase):
             patch.object(web, "IS_VERCEL", False),
             patch.object(web, "validate_safe_url", side_effect=_allow_local_test_url),
             patch.object(di, "validate_safe_url", side_effect=_allow_local_test_url),
+            patch.object(processing_unit, "validate_safe_url", side_effect=_allow_local_test_url),
             patch.object(dl_mod, "assert_safe_url", side_effect=_assert_local_test_url),
             patch.object(security, "assert_safe_url", side_effect=_assert_local_test_url),
         ):
@@ -306,10 +308,14 @@ class TestDownloadIntegration(unittest.TestCase):
             f2 = self._wait_job(j2)
             self.assertEqual(f1["status"], "completed")
             self.assertEqual(f2["status"], "completed")
-            with open(os.path.join(self.tmpdir.name, f1["file_basename"]), "rb") as fh1:
-                self.assertEqual(_sha256(fh1.read()), _sha256(_TAMIL_BYTES))
-            with open(os.path.join(self.tmpdir.name, f2["file_basename"]), "rb") as fh2:
-                self.assertEqual(_sha256(fh2.read()), _sha256(_EP1_BYTES))
+            r_dl1 = self.client.get(f"/download_file/{f1['file_basename']}")
+            r_dl2 = self.client.get(f"/download_file/{f2['file_basename']}")
+            self.assertEqual(r_dl1.status_code, 200)
+            self.assertEqual(r_dl2.status_code, 200)
+            self.assertEqual(_sha256(r_dl1.data), _sha256(_TAMIL_BYTES))
+            self.assertEqual(_sha256(r_dl2.data), _sha256(_EP1_BYTES))
+            r_dl1.close()
+            r_dl2.close()
 
     # ----------------------------------------------------------
     # D. Security & Token Validation Tests
@@ -376,6 +382,7 @@ class TestDownloadIntegration(unittest.TestCase):
             patch.object(web, "IS_VERCEL", False),
             patch.object(web, "validate_safe_url", side_effect=_allow_local_test_url),
             patch.object(di, "validate_safe_url", side_effect=_allow_local_test_url),
+            patch.object(processing_unit, "validate_safe_url", side_effect=_allow_local_test_url),
             patch.object(dl_mod, "assert_safe_url", side_effect=_assert_local_test_url),
             patch.object(security, "assert_safe_url", side_effect=_assert_local_test_url),
         ):
